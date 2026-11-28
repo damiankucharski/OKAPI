@@ -115,3 +115,29 @@ The selector accepts integer labels and one probability matrix per tree. For bin
 The KL rule computes the smallest and largest possible gain on each row by considering every class label while holding both predictions fixed. Subtract each row's minimum. Rows with positive range are called active. Divide their offsets by the **largest** active-row range, giving independent bounded observations between zero and one. Their common bound permits different agreement probabilities across rows. At any positive exponent, convexity bounds each observation's exponential moment by the moment for a Bernoulli variable with the same mean. The arithmetic–geometric mean inequality then bounds the product by the moment of a binomial with the average mean. Inverting this one-sided KL-Chernoff bound at the allocated error level gives a lower bound on the mean normalized offset. Scaling back and restoring all row minima gives the lower bound on the challenger's fixed-design expected Brier gain.
 
 For independent subjects with multiple dependent rows each, pass `groups=subject_ids`. The selector averages gains and endpoints within each subject and weights subjects equally. This coverage concerns new outcomes at the given provider inputs. An estimate of performance on new subjects or a shifted population requires separate data.
+
+## Choose a configuration from the source prediction pool
+
+`okapi.configuration` can learn a small decision tree for choosing a fusion procedure. Training the decision tree requires earlier **development banks**. For each bank, supply its training-pool fingerprint, the name of its scenario family, and the held-out loss of every available configuration on that bank. Each family contributes the same total weight, even if some have more repetitions. A leaf chooses the configuration with the lowest development loss among the banks that reached it. The root's action gives the best fixed choice over the same menu.
+
+```python
+from okapi.configuration import fit_configuration_policy, recommend_for_pool
+from okapi.pool_diagnostics import pool_fingerprint
+
+fingerprints = [
+    pool_fingerprint(bank.fit_predictions, bank.fit_labels, groups=bank.fit_groups)
+    for bank in development_banks
+]
+policy = fit_configuration_policy(
+    fingerprints,
+    losses_by_configuration,  # Each named vector has one held-out loss per bank.
+    [bank.family for bank in development_banks],
+)
+decision = recommend_for_pool(new_predictions, new_labels, policy, groups=new_groups)
+chosen_name = decision["action"]
+print(decision["path"])
+```
+
+The application supplies and fits the procedure named by `chosen_name`. At recommendation time the only data inputs are source forecasts, source labels and optional source group IDs. The returned path records the measured feature value, split threshold and branch taken. The policy is JSON serializable. Loss scales matter because the default minimum split improvement is 0.001 in development-loss units. The default maximum depth is two. A split must leave at least four distinct development families and one eighth of its parent weight on each side.
+
+Before reusing a policy, compare it with its best fixed configuration on independent banks, including families absent during policy fitting. Identical source forecasts and labels always produce the same recommendation, even when different target conditions would favor different procedures. The optional helper leaves the ordinary OKAPI training configuration unchanged.

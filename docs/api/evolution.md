@@ -73,3 +73,33 @@ default subset uses the ceiling of the square root of the provider count,
 with at least two providers when available. For eight providers it uses
 three. Tied distances follow mapping order. The resulting tree requires
 only its selected inputs for prediction.
+
+### Describing the fit bank before choosing a search configuration
+
+`pool_fingerprint(predictions, labels, groups=None)` from `okapi.pool_diagnostics`
+returns named numeric descriptors of one fusion-training bank. Supply probabilities
+with axes example, provider, class, labels indexing the class axis, and optionally
+one independent scene ID per example. A one-channel tensor supplies the positive
+probability for binary classification. The function is invariant to provider
+order and to consistent permutations of examples and classes. It uses equally
+weighted rows and full-class Brier for all losses.
+
+| Feature | Definition and interpretation |
+| --- | --- |
+| `disagreement` | Mean squared Euclidean distance of a provider's class probabilities from the arithmetic mean. This equals the average provider's Brier minus the mean forecast's Brier. |
+| `quality_spread` | Population standard deviation of the providers' empirical Brier losses. |
+| `gain_best` | Mean forecast's Brier minus the lowest provider Brier on the same rows. Comparing many providers can make this gain optimistic. |
+| `residual_alignment` | Average off-diagonal cosine of the providers' residuals against the one-hot label, pooling rows and classes. Shared label noise contributes to this value. Zero-norm pairs and single-provider inputs contribute zero. |
+| `effective_rank` | Participation ratio of the provider Gram matrix of forecasts centered on uniform probabilities, divided by provider count. Identical informative reports give 1/M, and entirely uniform reports give zero. |
+| `local_complementarity` | Best fixed provider Brier minus the average rowwise best provider loss. This optimistic envelope measures opportunity including chance, and can be large even if the best provider on the next row is unpredictable. |
+| `calibration_slope` | Least-squares slope of the one-hot outcomes projected onto the mean forecast's displacement from uniform. Values above one suggest underconfidence in this direction. The slope is clipped to [−4, 4] and defaults to one when the direction has negligible length. |
+| `mean_brier` | Empirical loss of the arithmetic mean. |
+| `gain_best_se` | Standard error of the observed paired best-provider gain, conditional on the fitted choice. Uses group sums when group IDs are supplied. Tied providers share weight. A single independent unit returns the sentinel zero. |
+| `independent_units` | Number of unique groups, or row count if no IDs are given. Supply scene IDs when training rows from the same scene might share errors. |
+
+```python
+from okapi.pool_diagnostics import pool_fingerprint
+
+summary = pool_fingerprint(fit_probabilities, fit_labels, groups=fit_scene_ids)
+print(summary["quality_spread"], summary["disagreement"], summary["independent_units"])
+```
