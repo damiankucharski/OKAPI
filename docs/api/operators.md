@@ -88,3 +88,5 @@ The caller controls when candidates enter the search, how fitness is computed, a
 * **During evolution**, use the eight scheduled trees in place of eight ordinary offspring due for fitness evaluation. Score them on the same fit rows and pass them to the usual survivor selection. Later generations can then inherit their structure.
 
 In both designs, charge one fitness call for each scheduled occurrence, including repeated proposals, and compare arms at the same realized scoring budget.
+
+For deterministic derivative-free fitting of an existing `WeightedMeanNode` with nonnegative weights, see [Fitting a weighted probability tree](simplex.md).
