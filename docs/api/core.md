@@ -164,3 +164,22 @@ with use_postprocessing_function(lambda p: p):
 ```
 
 For multiclass tasks, bind one `(rows, classes)` probability matrix per provider and use `okapi.functions.scale_vector_to_sum_1` as the tree's postprocessing function on replay. Binary positive-class matrices have shape `(rows, 1)` and use identity postprocessing. Fitting expands the binary predictions to both classes, floors probabilities at 1e-12 and renormalizes each row when calculating the Brier scores. The deployed tree computes the arithmetic mean of the selected operands. The ranking and prefix selection use the same source labels. When comparing this candidate with an evolved tree on held-out data, perform both steps only on the discovery rows first.
+
+## Compare a provider's training loss across environments
+
+Use `okapi.environment_stability.environment_screen` when training rows carry environment IDs, such as acquisition sites. A provider may score poorly at one site because its behavior changes there or because the site contains more cases of a type it usually finds difficult. Pass observed context IDs, such as acquisition regimes, to compare environments at a common mix of cases.
+
+```python
+from okapi.environment_stability import environment_screen
+
+raw = environment_screen(train_predictions, train_labels, site_ids)
+adjusted = environment_screen(
+    train_predictions, train_labels, site_ids, contexts=regime_ids, mode="adjusted"
+)
+if adjusted["drop"] is not None:
+    print("Provider with the largest discrepancy:", adjusted["drop"])
+```
+
+Inputs are aligned source probabilities with shape `(rows, providers, classes)`, integer class labels, and one ID per row for each supplied grouping. The raw score compares provider Brier losses across sites. The adjusted score estimates the mean loss in each site and context, then weights each site's context means by the same pooled training proportions. With site means μ and standard errors SE, each provider receives the largest value of `abs(μ[a] - μ[b]) - z * sqrt(SE[a]**2 + SE[b]**2)` over pairs of sites. The adjusted SE uses the sample variance in each cell divided by its size, combined with squared context weights. The calculation treats the weights as fixed and rows as independent. Searching over sites and providers means this score is a screening heuristic.
+
+The function flags at most one provider. By default the largest score must uniquely exceed 0.10 Brier at `z=1.96`. Raw mode requires at least two rows per site. Adjusted mode requires at least eight rows in every site/context combination by default. A missing ID, insufficient coverage or an ambiguous outcome returns `drop=None` and a reason. The `environment_means` and `environment_se` tables use the first-observed environment order for rows and the original provider order for columns. The columns of `cell_counts` follow first-observed context order. The function returns a recommendation and leaves the source predictions untouched. Its scores describe variation in observed source performance. Identifying the cause of that variation or predicting its behavior at a new site requires additional evidence.
