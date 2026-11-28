@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from okapi.fold_gain import FoldGain, assign_group_folds
+from okapi.fold_gain import FoldGain, FoldGainScore, assign_group_folds
 
 
 def test_shuffled_sorted_groups_are_whole_balanced_and_independent_of_row_order():
@@ -101,3 +101,50 @@ def test_invalid_anchor_or_candidate_loss(loss):
         FoldGain(loss, np.arange(4), group_seed=1)
     with pytest.raises(ValueError):
         FoldGain([0, 0, 0, 0], np.arange(4), group_seed=1).score(loss)
+
+
+@pytest.mark.parametrize(
+    "gains,pooled,robust,eligible",
+    [
+        ([-1.0, 0.125, 0.125, 0.125], -0.15625, 0.125, False),
+        ([-0.25, -0.125, 0.75, 0.75], 0.28125, -0.125, False),
+        ([-0.75, 0.25, 0.25, 0.25], 0.0, 0.25, False),
+        ([-0.25, 0.0, 0.5, 0.75], 0.25, 0.0, False),
+        ([0.0, 0.0, 0.0, 0.0], 0.0, 0.0, False),
+        ([0.125, 0.25, 0.375, 0.5], 0.3125, 0.25, True),
+    ],
+)
+def test_joint_gain_uses_both_unrounded_statistics(gains, pooled, robust, eligible):
+    anchor = np.ones(4)
+    criterion = FoldGain(anchor, np.arange(4), group_seed=6)
+    r = criterion.score(anchor - gains)
+    assert r.fold_gains == tuple(np.asarray(gains)[np.argsort(criterion.fold_ids)])
+    assert (r.pooled_gain, r.robust_gain) == (pooled, robust)
+    assert r.fitness == 1 - 0.5 * (1 - robust)
+    assert r.joint_gain == min(robust, pooled)
+    assert r.supports_replacement is eligible
+    assert criterion.joint_fitness(r) == 1 - 0.5 * (1 - min(robust, pooled))
+    # Previously constructed and serialized four-field scores remain usable.
+    restored = FoldGainScore(r.fold_gains, pooled, robust, r.fitness)
+    assert restored == r
+    assert restored.supports_replacement is eligible
+    assert criterion.joint_fitness(restored) == criterion.joint_fitness(r)
+
+
+def test_joint_breeding_score_and_final_eligibility_have_distinct_roles():
+    anchor = np.ones(4)
+    criterion = FoldGain(anchor, np.arange(4), group_seed=6)
+    a = criterion.score(anchor - [-0.90, 0.02, 0.61, 0.61])
+    b = criterion.score(anchor - [0.06, 0.06, 0.06, 0.06])
+    assert a.supports_replacement and b.supports_replacement
+    assert criterion.joint_fitness(b) > criterion.joint_fitness(a)
+    assert a.pooled_gain > b.pooled_gain
+
+
+def test_strict_replacement_on_either_side_of_a_native_fitness_rounding_tie():
+    anchor = np.full(4, 0.125)
+    criterion = FoldGain(anchor, np.arange(4), group_seed=7)
+    worse, equal, better = [criterion.score(candidate) for candidate in (np.nextafter(anchor, np.inf), anchor, np.nextafter(anchor, 0.0))]
+    assert worse.joint_gain < equal.joint_gain == 0 < better.joint_gain
+    assert [r.supports_replacement for r in (worse, equal, better)] == [False, False, True]
+    assert all(criterion.joint_fitness(r) == 0.9375 for r in (worse, equal, better))

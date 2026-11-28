@@ -84,3 +84,9 @@ result = criterion.score(brier_rows(candidate_p, labels))
 In the scene-fold experiment the caller chooses the anchor from the actual initialized provider singletons and the arithmetic mean. It minimizes full-precision pooled fit Brier and resolves ties by fewer tree nodes, then initialization order. The same anchor and partition score all later candidate trees. Stock OKAPI uses its usual fitness unless a caller explicitly uses this utility.
 
 Each fold receives predictions from the same candidate trained or searched on the fit rows. This empirical screening rule requires a row-decomposable loss and supplies no statistical confidence bound. Deployment uses the single selected tree on fresh inputs. Joint metrics such as pooled F1 have no equivalent per-row additive input here.
+
+### Joint gain during search and at deployment
+
+An optional breeding score uses the smaller of the two measured gains. After calling `r = criterion.score(candidate_losses)`, read `r.joint_gain` for `min(r.robust_gain, r.pooled_gain)`, or `criterion.joint_fitness(r)` for `1 - 0.5 * (criterion.anchor_mean - r.joint_gain)`. Use the criterion that produced the result. A loss increase over all rows or in the three-fold statistic can lower the breeding score. The usual `r.fitness` continues to use the three-fold statistic alone.
+
+For a final replacement decision, `r.supports_replacement` tests whether **both** gains are strictly positive at their original precision. A tie on either gain makes that candidate ineligible. The caller can rank eligible candidates by its chosen deployment metric. For example, with four equal-sized folds, gains of −0.90, 0.02, 0.61 and 0.61 give a pooled gain of 0.085 and a joint gain of 0.02. A candidate improving by 0.06 on every fold also passes. The breeding score favors the second candidate. A final ranking by pooled loss favors the first. Both decisions use the same fit losses.

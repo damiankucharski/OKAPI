@@ -47,6 +47,16 @@ class FoldGainScore:
     robust_gain: float
     fitness: float
 
+    @property
+    def joint_gain(self) -> float:
+        """The smaller of the three-fold gain and the full-sample gain."""
+        return min(self.robust_gain, self.pooled_gain)
+
+    @property
+    def supports_replacement(self) -> bool:
+        """Both unrounded gains strictly improve on the anchor."""
+        return self.robust_gain > 0.0 and self.pooled_gain > 0.0
+
 
 def _loss_vector(losses, n, name):
     a = np.asarray(losses)
@@ -85,6 +95,15 @@ class FoldGain:
     def fold_ids(self) -> np.ndarray:
         """Read-only row assignments, in the original fit order."""
         return self._fold_ids.view()
+
+    def joint_fitness(self, result: FoldGainScore) -> float:
+        """Score a result from this criterion for breeding using its joint gain.
+
+        Values are continuous across zero gain, use native Brier-fitness units,
+        and are not clipped. Final replacement eligibility is read separately
+        from result.supports_replacement before any caller-defined reranking.
+        """
+        return 1.0 - 0.5 * (self._anchor_mean - result.joint_gain)
 
     def score(self, candidate_row_losses) -> FoldGainScore:
         candidate = _loss_vector(candidate_row_losses, len(self._anchor), "candidate_row_losses")
