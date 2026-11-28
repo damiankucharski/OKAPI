@@ -148,3 +148,21 @@ def test_invalid_options(kwargs):
     x, y, e, c = _bank([[8, 8], [8, 8]])
     with pytest.raises(ValueError):
         conditional_case_mix_weights(x, y, e, c, **kwargs)
+
+
+def test_multiclass_permutations_keep_the_same_decision_and_all_provider_columns():
+    _, y, e, c = _bank([[32, 12], [12, 32]])
+    y = np.arange(len(y)) % 3
+    x = np.full((len(y), 3, 3), 1 / 3)
+    correct = np.where(e == "site-0", 0.9, 0.1)
+    x[:, 1, :] = (1 - correct[:, None]) / 2
+    x[np.arange(len(y)), 1, y] = correct
+    w, info = conditional_case_mix_weights(x, y, e, c, mode="replicated", seed=31)
+    # Provider 1 becomes provider 0; the class permutation includes the labels.
+    order = [2, 0, 1]
+    permuted = x[:, [1, 2, 0]][:, :, order]
+    other, relabeled = conditional_case_mix_weights(permuted, np.argsort(order)[y], e, c, mode="replicated", seed=31)
+    assert info["gate_provider"] == 1 and relabeled["gate_provider"] == 0
+    assert info["gate_active"] and relabeled["gate_active"]
+    np.testing.assert_array_equal(w, other)
+    assert len(info["full_screen"]["scores"]) == x.shape[1]
