@@ -49,3 +49,15 @@ from okapi.pareto import paretoset, minimize, maximize, plot_pareto_frontier
 ::: okapi.pareto
     options:
       show_source: true
+
+### Penalizing distance from a reference forecast during search
+
+`PredictionPullBrier(reference, labels, strength=...)` from `okapi.prediction_pull`
+is a maximizing objective for a single fixed classification fit. Pass it in
+`objective_functions=(objective,)` with `objectives=(maximize,)`. Build the
+reference from provider forecasts on the same fit rows, in the same order as
+the native labels. With strength zero it returns ordinary Brier skill. Positive
+strength adds a squared-distance penalty to the candidate's Brier loss.
+Binary inputs may use the single positive-class channel. Multiclass inputs
+use the full normalized distribution. Once the tree is selected it can predict
+using just the providers in its own structure.
