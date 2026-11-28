@@ -214,3 +214,25 @@ print(support["reason"], support["effective_n"], support["final_max"])
 ```
 
 A cap clips the raw ratios and then rescales the weights to mean one. This can reduce the influence of rare cases, change the achieved proportions and yield a final maximum above the pre-normalization cap. `effective_n` is Kish's effective sample size, `sum(weights)**2 / sum(weights**2)`. If an ID is missing, a grouping is constant or any cell has fewer than `min_cell` observations, the function returns a vector of ones and a reason. `cell_counts` gives observed environment-index, context-index and count triples in the order identified by `environment_ids` and `context_ids`. Missing pairs have zero support. `raw_max` only describes the ratios on observed cells. These weights describe the training distribution. They require an observed context whose balance matters to the task.
+
+## Let a source diagnostic decide whether to balance case mix
+
+`conditional_case_mix_weights` can activate case-mix weighting when one provider shows a loss discrepancy across observed training environments. The provider supplies evidence for a decision about row weights. Every provider and every source row remains eligible for training.
+
+```python
+from okapi.conditional_weighting import conditional_case_mix_weights
+
+weights, trace = conditional_case_mix_weights(
+    train_probabilities, train_labels, site_ids, context_ids,
+    mode="replicated", strength=1.0, seed=19,
+)
+print(trace["gate_active"], trace["gate_provider"], trace["action"])
+```
+
+In `single` mode the adjusted environment screen compares provider Brier losses at common context proportions. It requires eight diagnostic observations in each site/context cell and one uniquely flagged provider at threshold 0.10 and z = 1.96. The `raw` gate compares the observed site means with the same threshold and z using the raw screen's two-row minimum per site.
+
+In `replicated` mode the full adjusted screen must first flag a provider. Two diagnostic halves must each flag that same provider at threshold 0.05 and z = 1, with at least four observations per cell. On the full diagnostic subset, the procedure selects the pair of environments with the largest absolute difference in that provider's adjusted mean losses minus 1.96 times their joint standard error. It compares the same pair of environment IDs in each half and requires the signed differences to agree in direction with the full subset. The trace records the pair, signed differences, selected providers and half sizes.
+
+Pass `diagnostic_indices` as distinct original row indices or a Boolean mask to restrict the screen, for example to one representative per training scene. To form the halves, the helper visits diagnostics in original row order and collects each environment/context cell in first-occurrence order. One seeded NumPy generator shuffles rows within each cell. Alternating assignment splits each cell as evenly as possible, with an odd cell's extra row alternating across cells. Both halves are then evaluated in original row order. The screen's uncertainty calculation assumes independent diagnostic observations.
+
+After a gate passes, all source environment/context IDs enter the weight estimator. The helper tries uncapped ratios, then ratios capped at two, accepting the first with effective sample size at least 65% of the original row count. It requires four source rows in every cell. Weighting falls back to ones on insufficient support or effective size. For an accepted weight vector w, the final row weights are `1 - strength + strength * w`. A strength of zero yields ordinary uniform weights. `gate_provider` identifies the full-screen candidate even if replication fails; `gate_active` reports whether the evidence passed, and `action` records the selected weighting policy. The screen measures source performance variation and does not identify the optimal target distribution.
