@@ -61,3 +61,15 @@ strength adds a squared-distance penalty to the candidate's Brier loss.
 Binary inputs may use the single positive-class channel. Multiclass inputs
 use the full normalized distribution. Once the tree is selected it can predict
 using just the providers in its own structure.
+
+### Initializing a tree with a representative subset of providers
+
+`sparse_mean_tree(tensors, k=None)` from `okapi.sparse_mean` accepts an
+ordered mapping of provider IDs to aligned probability arrays. It returns a
+native mean tree and the IDs in greedy selection order. Each addition
+minimizes squared distance to the full arithmetic mean on the supplied rows.
+Supply training predictions when using this as an evolutionary seed. The
+default subset uses the ceiling of the square root of the provider count,
+with at least two providers when available. For eight providers it uses
+three. Tied distances follow mapping order. The resulting tree requires
+only its selected inputs for prediction.
