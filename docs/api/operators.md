@@ -90,3 +90,5 @@ The caller controls when candidates enter the search, how fitness is computed, a
 In both designs, charge one fitness call for each scheduled occurrence, including repeated proposals, and compare arms at the same realized scoring budget.
 
 For deterministic derivative-free fitting of an existing `WeightedMeanNode` with nonnegative weights, see [Fitting a weighted probability tree](simplex.md).
+
+A fitted classification tree can use a single global inverse temperature chosen on its fit-row probabilities. `okapi.temperature.fit_brier_temperature(tree, probabilities, labels, groups=scene_ids)` searches nine fixed multipliers from 0.5 to 2 by Brier loss plus a penalty for departing from one. The penalty uses the number of distinct scenes when identifiers are provided. The function returns a copied tree and its grid scores. Identity preserves the existing tree's predictions exactly. Other values append one native logit operator to the root, with no additional provider at inference. The native operator clips the input at 1e-6 and 1−1e-6, so extreme input scores can tie after calibration.

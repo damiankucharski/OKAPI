@@ -146,3 +146,72 @@ def fit_multiclass_temperature_tree(providers, labels) -> TemperatureFit:
     root, *others = (ValueNode(None, _active_tensor(x), key) for key, x in arrays.items())
     root.add_child(LogitMeanNode(others, temperature=temperature, shift=0.0))
     return TemperatureFit(Tree(root), temperature, lower, upper, reference, fitted, len(gradient_cache), 1 + int(temperature != 1.0))
+
+
+def fit_brier_temperature(tree, probabilities, labels, *, groups=None, penalized=True):
+    """Recalibrate a fitted tree on its fit rows, using a bounded Brier grid search.
+
+    Supply the tree's normalized [row, class] fit forecasts in label order. The
+    change is one positive, class-shared log-probability multiplier. At identity
+    the returned copy has the original structure. At other grid points a unary
+    LogitMeanNode follows the original root operations, adding no provider.
+    Binary trees may use one native positive-probability channel internally.
+
+    The penalty on log2(beta)**2 is 0.25 / sqrt(independent units). Supply scene
+    IDs to count groups as units. Every row still contributes equally to Brier.
+    Return the tree and the fit-only grid scores for inspection.
+    """
+    if not isinstance(tree, Tree):
+        raise TypeError('Supply a fitted native Tree')
+    if not isinstance(penalized, (bool, np.bool_)):
+        raise TypeError('penalized must be boolean')
+    p = np.asarray(probabilities)
+    if p.ndim != 2 or not p.shape[0] or p.shape[1] < 2 or p.dtype.kind not in 'fiu':
+        raise ValueError('Expected a nonempty [row, class] probability matrix')
+    p = p.astype(np.float64, copy=False)
+    if not np.isfinite(p).all() or np.any((p < 0) | (p > 1)) or not np.allclose(p.sum(1), 1, atol=1e-6, rtol=0):
+        raise ValueError('Expected finite normalized class probabilities')
+    n, classes = p.shape
+    y = np.asarray(labels)
+    if y.ndim == 2 and y.shape == (n, 1):
+        y = y[:, 0]
+    if y.shape != (n,) or y.dtype.kind not in 'iu' or np.any((y < 0) | (y >= classes)):
+        raise ValueError('Supply one integer class index per row')
+    if groups is None:
+        units = n
+    else:
+        ids = np.asarray(groups)
+        if ids.shape != (n,) or ids.dtype.kind in 'fc' and not np.isfinite(ids).all():
+            raise ValueError('Supply one finite scene identifier per row')
+        units = len(np.unique(ids))
+
+    truth = np.eye(classes)[y]
+    penalty = .25 / np.sqrt(units) if penalized else 0.
+    eps = LogitMeanNode._EPS
+    log_p = np.log(np.clip(p, eps, 1. - eps))
+    # Identity first; ties then favor the smallest change, with softer first.
+    steps = sorted(range(-4, 5), key=lambda j: (abs(j), j))
+    candidates = []
+    for j in steps:
+        exponent = j / 4.
+        beta = float(np.exp2(exponent))
+        if j == 0:
+            pred = p
+        else:
+            # The installed node's +/-30 output clamp is inactive throughout
+            # this grid: clipping its input limits beta*abs(log(p)) to 27.64.
+            powered = np.exp(beta * log_p)
+            pred = powered / powered.sum(axis=1, keepdims=True)
+        brier = float(np.square(pred - truth).sum(1).mean())
+        objective = float(brier + penalty * exponent**2)
+        candidates.append({'beta': beta, 'brier': brier, 'objective': objective})
+
+    winner = min(candidates, key=lambda row: row['objective'])
+    fitted = tree.copy()
+    if winner['beta'] != 1:
+        fitted.root.add_child(LogitMeanNode([], temperature=winner['beta'], shift=0.0))
+        fitted.update_nodes()
+    return fitted, {
+        **winner, 'n_eff': int(units), 'penalty_strength': float(penalty),
+        'original_brier': candidates[0]['brier'], 'grid': candidates,
+    }
