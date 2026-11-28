@@ -183,3 +183,21 @@ if adjusted["drop"] is not None:
 Inputs are aligned source probabilities with shape `(rows, providers, classes)`, integer class labels, and one ID per row for each supplied grouping. The raw score compares provider Brier losses across sites. The adjusted score estimates the mean loss in each site and context, then weights each site's context means by the same pooled training proportions. With site means μ and standard errors SE, each provider receives the largest value of `abs(μ[a] - μ[b]) - z * sqrt(SE[a]**2 + SE[b]**2)` over pairs of sites. The adjusted SE uses the sample variance in each cell divided by its size, combined with squared context weights. The calculation treats the weights as fixed and rows as independent. Searching over sites and providers means this score is a screening heuristic.
 
 The function flags at most one provider. By default the largest score must uniquely exceed 0.10 Brier at `z=1.96`. Raw mode requires at least two rows per site. Adjusted mode requires at least eight rows in every site/context combination by default. A missing ID, insufficient coverage or an ambiguous outcome returns `drop=None` and a reason. The `environment_means` and `environment_se` tables use the first-observed environment order for rows and the original provider order for columns. The columns of `cell_counts` follow first-observed context order. The function returns a recommendation and leaves the source predictions untouched. Its scores describe variation in observed source performance. Identifying the cause of that variation or predicting its behavior at a new site requires additional evidence.
+
+## Measure whether a provider can route among other providers
+
+A provider can be weak on its own and still indicate which other provider handles a particular example well. `provider_use_evidence` measures both possibilities on held-out source rows.
+
+```python
+from okapi.provider_use import provider_use_evidence
+
+evidence = provider_use_evidence(source_probabilities, source_labels, provider=2, fold_ids=source_folds)
+print(evidence["direct_gain"], evidence["routing_gain"])
+print(evidence["folds"][0]["rule"])
+```
+
+Each row provides class probabilities from the same ordered providers. A single probability channel denotes the positive binary class. The helper trains on each half in turn and accumulates paired, full-class Brier improvements on the opposite half. Positive `direct_gain` means the provider beat a constant forecast of classes' training frequencies. Positive `routing_gain` means that using the provider as a switch between other providers beat always using the best other provider identified on those training rows.
+
+The switch sends rows at or below the training median to one side and rows above it to the other. Each side uses its lowest-training-Brier provider from the remaining pool. A binary switch uses the positive-class probability. For multiclass data the helper chooses the coordinate with lowest training Brier under that coordinate's fitted routing rule. Each training side must contain at least eight rows. Without an eligible split, the fixed comparator also supplies the routed predictions and that fold's routing gain is zero. A pool with no other provider returns `routing_gain=None`. These measurements test one kind of conditional use; other routing functions can behave differently.
+
+Supply two preassigned fold IDs, one per source row, to keep each repeated subject or scene wholly in one half. The `fold` indices in the returned trace follow first occurrence of the supplied IDs. Without fold IDs the helper uses a seeded, approximately equal random partition of rows. Both aggregate gains weight individual held-out rows equally. The trace records data support and the fitted gate in each direction.
