@@ -57,3 +57,34 @@ The fitter maximizes the supplied deterministic scalar score. It tests a uniform
 To replay prescribed coefficients directly, append `MulticlassAffineNode(children, W, bias, mode="full")` to the first `ValueNode` and construct a `Tree` from that root. As a standalone check, `MulticlassAffineNode(None, W, bias, mode="full").op(x)` accepts a tensor in `(providers, rows, classes)` order and returns the softmax. Manual parameters, copying, structural keys, and architecture persistence support both modes. The display label includes a short fingerprint of the weights and biases. Tree deduplication uses their exact bytes along with mode and shape.
 
 Stock GP uses its existing operator palette. Including `okapi.operators.MULTICLASS_AFFINE` in a custom `allowed_ops` palette enables random diagonal initialization, which requires a bound child to infer the class count. A full head enters via explicit construction or the fitter. Parameter mutations preserve the chosen mode. Adding or removing a child adds or removes its coefficient block; random structural edits can change a fitted program's predictions. In a research comparison, record the method used to produce subtrees, the objective-call budget, the split used to fit the coefficients, and the held-out evaluation separately.
+
+## Sampling two-provider MIN and MAX candidates
+
+`okapi.pair_coverage.pair_schedule` draws a fixed number of raw-provider tree proposals from the full provider palette, without inspecting any fit or test values. Every proposal has the form `(operator, i, j)` with `i < j`. Distinct columns may yield identical outputs. With six providers the menu has 15 pairs for MIN alone, or 30 typed trees when both MIN and MAX are allowed. Supply the method's public input order when constructing the trees.
+
+```python
+import numpy as np
+from okapi.node import ValueNode
+from okapi.pair_coverage import pair_schedule, pair_tree
+
+# fits has shape (rows, providers, 2) and contains binary class probabilities.
+roots = [ValueNode(None, fits[:, j, 1:2], j) for j in range(fits.shape[1])]
+per_operator = [
+    pair_schedule(len(roots), 4, seed=np.random.SeedSequence([seed, j]),
+                  policy="unique", operators=(op,))
+    for j, op in enumerate(("min", "max"))
+]
+proposals = [p for pair in zip(*per_operator) for p in pair]
+candidates = [pair_tree(roots, proposal) for proposal in proposals]
+```
+
+The `iid` policy draws independent typed-program IDs with replacement. The `unique` policy draws one uniformly shuffled catalog per cycle, restarting with a new shuffle after exhaustion. The last proposal of one cycle may equal the first of the next. For a fixed seed and operator list, shorter schedules are prefixes of longer ones. Separate per-operator calls give exact quotas, as above. Use the same operator-specific streams for matched comparisons. This is distinct from `build_min_pair_basis`, which can rank providers from fit data and enumerates MIN feature programs.
+
+The two operands reuse the native MIN or MAX operator. Binary trees use only the positive-class column and identity postprocessing. An external two-class prediction is `[1-p, p]` for the tree's resulting positive probability `p`. Multiclass trees take the full probability vectors with at least three classes. Under `scale_vector_to_sum_1`, they compute the coordinatewise minimum or maximum and normalize the resulting vector. For disjoint supports, an all-zero multiclass minimum becomes uniform. Use the same bindings and task-scoped postprocessor on fresh rows.
+
+The caller controls when candidates enter the search, how fitness is computed, and which trees survive or deploy. The same scheduled trees support two experiments.
+
+* **After search**, freeze the ordinary GP finalist, score the scheduled trees on fit rows, then choose among them and the finalist using the prespecified fit criterion and tie rule. This measures the value of expanding the final choice.
+* **During evolution**, use the eight scheduled trees in place of eight ordinary offspring due for fitness evaluation. Score them on the same fit rows and pass them to the usual survivor selection. Later generations can then inherit their structure.
+
+In both designs, charge one fitness call for each scheduled occurrence, including repeated proposals, and compare arms at the same realized scoring budget.
