@@ -201,3 +201,16 @@ Each row provides class probabilities from the same ordered providers. A single 
 The switch sends rows at or below the training median to one side and rows above it to the other. Each side uses its lowest-training-Brier provider from the remaining pool. A binary switch uses the positive-class probability. For multiclass data the helper chooses the coordinate with lowest training Brier under that coordinate's fitted routing rule. Each training side must contain at least eight rows. Without an eligible split, the fixed comparator also supplies the routed predictions and that fold's routing gain is zero. A pool with no other provider returns `routing_gain=None`. These measurements test one kind of conditional use; other routing functions can behave differently.
 
 Supply two preassigned fold IDs, one per source row, to keep each repeated subject or scene wholly in one half. The `fold` indices in the returned trace follow first occurrence of the supplied IDs. Without fold IDs the helper uses a seeded, approximately equal random partition of rows. Both aggregate gains weight individual held-out rows equally. The trace records data support and the fitted gate in each direction.
+
+## Balance training case mix across environments
+
+`case_mix_weights` estimates one training weight per existing row from its environment ID (such as a site) and observed context ID (such as an acquisition regime). An uncapped weight for a row in cell `(e,c)` is `p(e) * p(c) / p(e,c)` using the pooled training frequencies. When each cell has sufficient support, every site's weighted context proportions equal the original pooled proportions, and each site's total weight equals its row count.
+
+```python
+from okapi.case_mix import case_mix_weights
+
+weights, support = case_mix_weights(site_ids, regime_ids, cap=3.0, min_cell=4)
+print(support["reason"], support["effective_n"], support["final_max"])
+```
+
+A cap clips the raw ratios and then rescales the weights to mean one. This can reduce the influence of rare cases, change the achieved proportions and yield a final maximum above the pre-normalization cap. `effective_n` is Kish's effective sample size, `sum(weights)**2 / sum(weights**2)`. If an ID is missing, a grouping is constant or any cell has fewer than `min_cell` observations, the function returns a vector of ones and a reason. `cell_counts` gives observed environment-index, context-index and count triples in the order identified by `environment_ids` and `context_ids`. Missing pairs have zero support. `raw_max` only describes the ratios on observed cells. These weights describe the training distribution. They require an observed context whose balance matters to the task.
