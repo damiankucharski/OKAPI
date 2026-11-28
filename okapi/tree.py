@@ -5,7 +5,7 @@ import numpy as np
 from loguru import logger
 
 from okapi.globals import BACKEND as B
-from okapi.globals import DEVICE
+from okapi.globals import DEVICE, _eager_prediction, postprocessing_function
 from okapi.lib_types import Tensor
 from okapi.node import Node, OperatorNode, ValueNode, check_if_both_types_same_node_variant
 from okapi.utils import Pickle
@@ -89,9 +89,19 @@ class Tree:
         Returns:
             The tensor resulting from evaluating the tree
         """
-        # WARNING: This may not make sense for cases other than binary classification (Squeezing)
-        # return B.squeeze(self.root.evaluation if self.root.evaluation is not None else self.root.calculate())
-        return self.root.evaluation if self.root.evaluation is not None else self.root.calculate()
+        key = postprocessing_function.cache_key
+        # A newly assembled or deserialized tree may carry evaluations from
+        # another postprocessor. Clear those before its first evaluation here.
+        if self.root._evaluation_key is not key:
+            self._clean_evals()
+            self.root._evaluation_key = key
+        if self.root.evaluation is None:
+            try:
+                return self.root.calculate()
+            except BaseException:
+                self._clean_evals()
+                raise
+        return self.root.evaluation
 
     @property
     def nodes_count(self):
@@ -214,13 +224,12 @@ class Tree:
         # Scoped eager-free: free per-node .evaluation caches as each parent op
         # consumes them. try/finally so .calculate() elsewhere keeps the "caches
         # remain after eval" behavior used by tests and debugging.
-        prev_flag = Node._EAGER_FREE_EVALS
-        Node._EAGER_FREE_EVALS = True
+        token = _eager_prediction.set(True)
         try:
             with B.no_grad():
                 result = self.evaluation
         finally:
-            Node._EAGER_FREE_EVALS = prev_flag
+            _eager_prediction.reset(token)
 
         if clear_cache:
             # Tree no longer holds a ref to result; caller's alias is unique.

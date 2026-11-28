@@ -4,7 +4,6 @@
 2. Eager child ValueNode.evaluation freeing during _concat
 3. Streaming reductions bypassing the concat buffer for Mean/WeightedMean/Min/Max
 """
-from contextlib import nullcontext
 from unittest import mock
 
 import numpy as np
@@ -30,7 +29,6 @@ from okapi.node import (
     WeightedMeanNode,
 )
 from okapi.tree import Tree
-
 
 # ---------------- shared fixtures ----------------
 
@@ -233,14 +231,14 @@ class TestEagerEvalFreeing:
 
         def spy_concat(self):
             # Capture flag state DURING _concat (before post-traversal cleanup)
-            observed.setdefault("flag_during_concat", Node._EAGER_FREE_EVALS)
+            observed.setdefault("flag_during_concat", Node._eager_free_enabled())
             return original_concat(self)
 
         with mock.patch.object(OperatorNode, "_concat", spy_concat):
             _ = tree.predict(clear_cache=True)
 
         assert observed.get("flag_during_concat") is True, (
-            "Node._EAGER_FREE_EVALS must be True while _concat runs inside tree.predict(), "
+            "eager-free mode must be active while _concat runs inside tree.predict(), "
             "so intermediate evals are freed eagerly"
         )
         # Flag must be restored afterwards (try/finally semantics)
