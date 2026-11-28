@@ -141,3 +141,26 @@ print(decision["path"])
 The application supplies and fits the procedure named by `chosen_name`. At recommendation time the only data inputs are source forecasts, source labels and optional source group IDs. The returned path records the measured feature value, split threshold and branch taken. The policy is JSON serializable. Loss scales matter because the default minimum split improvement is 0.001 in development-loss units. The default maximum depth is two. A split must leave at least four distinct development families and one eighth of its parent weight on each side.
 
 Before reusing a policy, compare it with its best fixed configuration on independent banks, including families absent during policy fitting. Identical source forecasts and labels always produce the same recommendation, even when different target conditions would favor different procedures. The optional helper leaves the ordinary OKAPI training configuration unchanged.
+
+## Fit a ranked-prefix arithmetic tree
+
+`fit_brier_ranked_prefix` consumes labelled predictions and returns an ordinary OKAPI tree. It scores each provider by full-class Brier, ranks providers once and scores the average of the first one, two and so on. It keeps the prefix with the lowest training loss. Exact ties in provider loss preserve the input mapping order. Exact ties between prefixes select the shorter prefix. A pool of M providers needs 2M Brier evaluations.
+
+```python
+import numpy as np
+from okapi.globals import set_backend, use_postprocessing_function
+from okapi.ranked_prefix import fit_brier_ranked_prefix
+
+set_backend("numpy")
+providers = {
+    "A": np.array([[0.1], [0.2], [0.9], [0.8]]),
+    "B": np.array([[0.6], [0.6], [0.4], [0.4]]),
+}
+tree, info = fit_brier_ranked_prefix(providers, [0, 0, 1, 1])
+print(info["selected_ids"])  # ('A',)
+query = {"A": np.array([[0.3], [0.7]])}
+with use_postprocessing_function(lambda p: p):
+    probabilities = tree.do_pred_on_another_tensors(current_tensors=query)
+```
+
+For multiclass tasks, bind one `(rows, classes)` probability matrix per provider and use `okapi.functions.scale_vector_to_sum_1` as the tree's postprocessing function on replay. Binary positive-class matrices have shape `(rows, 1)` and use identity postprocessing. Fitting expands the binary predictions to both classes, floors probabilities at 1e-12 and renormalizes each row when calculating the Brier scores. The deployed tree computes the arithmetic mean of the selected operands. The ranking and prefix selection use the same source labels. When comparing this candidate with an evolved tree on held-out data, perform both steps only on the discovery rows first.
