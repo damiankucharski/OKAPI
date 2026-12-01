@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Tuple, cast
+from typing import Any, Tuple, cast
 
 import numpy as np
 from loguru import logger
@@ -102,6 +102,16 @@ class Tree:
             The sum of value nodes and operator nodes
         """
         return len(self.nodes["value_nodes"]) + len(self.nodes["op_nodes"])
+
+    @property
+    def param_count(self) -> int:
+        """Total number of free continuous parameters across all operator nodes in the tree."""
+        return sum(int(getattr(node, "param_count", 0)) for node in self.nodes["op_nodes"])
+
+    @property
+    def total_complexity(self) -> int:
+        """Parameter-free MDL/DOF complexity: structural nodes plus continuous parameters."""
+        return self.nodes_count + self.param_count
 
     @property
     def depth(self) -> int:
@@ -486,12 +496,12 @@ class Tree:
     def do_pred_on_another_tensors(
         self, preds_directory: None | str | Path = None, current_tensors: None | dict = None, return_tree=False
     ) -> tuple[None | Tensor, "Tree"] | Tensor:
-        assert not all(
-            [current_tensors is not None, preds_directory is not None]
-        ), "Either preds directory or current tensors needs to be set, not both"
-        assert any(
-            [current_tensors is not None, preds_directory is not None]
-        ), "Either preds directory or current tensors needs to be set, none was set"
+        assert not all([current_tensors is not None, preds_directory is not None]), (
+            "Either preds directory or current tensors needs to be set, not both"
+        )
+        assert any([current_tensors is not None, preds_directory is not None]), (
+            "Either preds directory or current tensors needs to be set, none was set"
+        )
 
         if current_tensors is None:
             current_tensors = {}
@@ -535,6 +545,16 @@ class Tree:
         )
         return loaded, current_tensors
 
+    def structural_key(self) -> tuple:
+        """Exact immutable program identity preserving topology and full-precision parameters."""
+        records = []
+        pending: list[Node] = [self.root]
+        while pending:
+            node = pending.pop()
+            records.append((type(node), len(node.children), _node_parameters(node)))
+            pending.extend(reversed(node.children))
+        return tuple(records)
+
     def __repr__(self):
         """
         Get a string representation of the tree.
@@ -543,3 +563,20 @@ class Tree:
             A string representation formed by concatenating the code of all nodes
         """
         return "_".join(node.code for node in self.root.get_nodes())
+
+
+def _node_parameters(node: Node) -> tuple:
+    """Return an immutable exact parameter tuple for deduplication."""
+    if isinstance(node, ValueNode):
+        return (node.id,)
+    params: list[tuple[Any, ...]] = []
+    for attr in ("_weights", "_bias", "threshold", "closest", "temperature", "shift", "w_low", "w_high", "tau", "gamma"):
+        if hasattr(node, attr):
+            val = getattr(node, attr)
+            if isinstance(val, np.ndarray):
+                params.append((attr, tuple(map(float, val.ravel())), val.shape))
+            elif isinstance(val, list):
+                params.append((attr, tuple(float(v) for v in val)))
+            else:
+                params.append((attr, val))
+    return tuple(params)
