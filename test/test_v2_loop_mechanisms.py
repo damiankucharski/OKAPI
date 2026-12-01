@@ -10,10 +10,14 @@ from okapi.functions import scale_vector_to_sum_1
 from okapi.islands import HeterogeneousIslandOkapi
 from okapi.node import (
     ClassWeightedLogitNode,
+    CloseThresholdNode,
+    LogitMeanNode,
+    MeanNode,
     ProbXorNode,
     SpreadDampenedMeanNode,
     ValueNode,
     WeightedLogitMeanNode,
+    WeightedMeanNode,
 )
 from okapi.okapi import Okapi
 from okapi.operators import (
@@ -24,6 +28,7 @@ from okapi.operators import (
     WEIGHTED_LOGIT_MEAN,
 )
 from okapi.pareto import maximize
+from okapi.population import choose_pareto
 from okapi.selection import select_pareto_1se
 from okapi.tree import Tree
 
@@ -202,3 +207,124 @@ def test_heterogeneous_islands_and_memetic_trials_run_end_to_end(tmp_path):
     assert single.total_evaluations > 0
     tree_1se, _ = single.select_pareto_tree(se_factor=1.0)
     assert tree_1se.nodes_count <= 15
+
+
+def test_operator_param_count_and_dof_pareto_preserve_simpler_head():
+    set_backend("numpy")
+    set_postprocessing_function(scale_vector_to_sum_1)
+    rng = np.random.default_rng(7)
+    n, k, c = 60, 4, 5
+    preds = [rng.dirichlet(np.ones(c), size=n) for _ in range(k)]
+
+    def _make(op):
+        r = ValueNode(None, preds[0], "m0")
+        r.add_child(op)
+        return Tree.create_tree_from_root(r)
+
+    kids = lambda: [ValueNode(None, preds[i], f"m{i}") for i in range(1, k)]
+    t_mean = _make(MeanNode(kids()))
+    t_th = _make(CloseThresholdNode(kids(), 0.5))
+    t_lmn = _make(LogitMeanNode(kids(), 1.0, 0.0))
+    t_sdm = _make(SpreadDampenedMeanNode(kids()))
+    t_wmn = _make(WeightedMeanNode(kids(), [0.25] * k))
+    t_wlmn = _make(WeightedLogitMeanNode(kids(), [1.0] * k, bias=0.0))
+    t_cwlm = _make(ClassWeightedLogitNode(kids(), np.ones((k, c))))
+
+    assert t_mean.param_count == 0 and t_mean.total_complexity == k + 1
+    assert t_th.param_count == 1
+    assert t_lmn.param_count == 2
+    assert t_sdm.param_count == 4
+    assert t_wmn.param_count == k - 1
+    assert t_wlmn.param_count == k + 1
+    assert t_cwlm.param_count == k * c
+    # All share identical structural nodes_count (k + 1)
+    assert t_wlmn.nodes_count == t_cwlm.nodes_count == k + 1
+
+    # Under nodes-only Pareto, a slightly higher-fitness 20-param head drops the 5-param head.
+    fits = np.array([[0.80], [0.81]])
+    p_nodes, _ = choose_pareto([t_wlmn, t_cwlm], fits, 2, (maximize,), True, complexity_mode="nodes")
+    assert len(p_nodes) == 1 and p_nodes[0] is t_cwlm
+
+    # Under DOF-aware Pareto, both heads coexist on the Pareto front.
+    p_dof, _ = choose_pareto([t_wlmn, t_cwlm], fits, 2, (maximize,), True, complexity_mode="dof")
+    assert len(p_dof) == 2 and t_wlmn in p_dof and t_cwlm in p_dof
+
+
+def test_select_pareto_1se_dof_breaks_same_node_ties_by_param_count():
+    set_backend("numpy")
+    set_postprocessing_function(scale_vector_to_sum_1)
+    rng = np.random.default_rng(11)
+    n, c = 120, 4
+    y = rng.integers(0, c, size=n)
+    # Construct two same-node-count trees: LogitMean (2 params) vs ClassWeightedLogit (16 params)
+    # where the heavy head only improves by noise (< 1 SE).
+    base = np.full((n, c), 0.12)
+    base[np.arange(n), y] = 0.64
+    base_heavy = base.copy()
+    # Slightly better on 65 rows, slightly worse on 55 rows -> tiny mean gain, well within 1 SE.
+    for i in range(n):
+        delta = 0.03 if i < 65 else -0.03
+        base_heavy[i, y[i]] = np.clip(base_heavy[i, y[i]] + delta, 0.05, 0.90)
+        rem = 1.0 - base_heavy[i, y[i]]
+        for cls in range(c):
+            if cls != y[i]:
+                base_heavy[i, cls] = rem / (c - 1)
+
+    r_simple = ValueNode(None, base, "m0")
+    r_simple.add_child(LogitMeanNode([ValueNode(None, base, f"m{i}") for i in range(1, 4)], 1.0, 0.0))
+    t_simple = Tree.create_tree_from_root(r_simple)
+
+    r_heavy = ValueNode(None, base_heavy, "m0")
+    r_heavy.add_child(ClassWeightedLogitNode([ValueNode(None, base_heavy, f"m{i}") for i in range(1, 4)], np.full((4, c), 0.25)))
+    t_heavy = Tree.create_tree_from_root(r_heavy)
+
+    assert t_simple.nodes_count == t_heavy.nodes_count
+    assert t_simple.param_count < t_heavy.param_count
+
+    chosen, diag = select_pareto_1se([t_heavy, t_simple], y, se_factor=1.0, complexity_mode="dof")
+    assert chosen is t_simple
+    assert diag["chosen_params"] == 2
+    assert diag["best_params"] == 16
+    assert diag["complexity_mode"] == "dof"
+
+
+def test_elite_memetic_and_dof_islands_run_end_to_end(tmp_path):
+    set_backend("numpy")
+    set_postprocessing_function(scale_vector_to_sum_1)
+    rng = np.random.default_rng(19)
+    n, c = 120, 4
+    y = rng.integers(0, c, size=n)
+    fit_dir = tmp_path / "fit_mc"
+    fit_dir.mkdir()
+    for i in range(4):
+        p = np.full((n, c), 0.15)
+        p[np.arange(n), y] = 0.55
+        p = np.clip(p + rng.normal(0.0, 0.06, size=(n, c)), 0.02, 0.98)
+        p /= p.sum(axis=1, keepdims=True)
+        np.save(fit_dir / f"m{i}.npy", p)
+    gt_path = tmp_path / "gt_mc.npy"
+    np.save(gt_path, y)
+
+    engine = HeterogeneousIslandOkapi(
+        preds_source=fit_dir,
+        gt_path=gt_path,
+        population_size=6,
+        population_multiplier=2,
+        tournament_size=2,
+        objective_functions=(_brier_obj,),
+        objectives=(maximize,),
+        postprocessing_function=scale_vector_to_sum_1,
+        max_nodes=15,
+        migration_interval=3,
+        memetic_trials=4,
+        memetic_mode="elite",
+        complexity_mode="dof",
+        n_seeds_per_island=4,
+        seed=0,
+    )
+    engine.train(iterations=6, max_evaluations=600)
+    assert engine.total_evaluations > 0
+    best_tree, diag = engine.select_pareto_tree(se_factor=1.0)
+    assert best_tree.nodes_count <= 15
+    assert diag["complexity_mode"] == "dof"
+    assert diag["chosen_complexity"] == best_tree.total_complexity

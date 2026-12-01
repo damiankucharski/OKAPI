@@ -101,6 +101,9 @@ class HeterogeneousIslandOkapi:
         max_nodes: int | None = 25,
         migration_interval: int = 10,
         memetic_trials: int = 0,
+        memetic_mode: str = "elite",
+        complexity_mode: str = "dof",
+        use_structural_key: bool = True,
         n_seeds_per_island: int = 10,
     ):
         if not palettes:
@@ -108,6 +111,9 @@ class HeterogeneousIslandOkapi:
         self.palettes = tuple(tuple(p) for p in palettes)
         self.migration_interval = max(1, int(migration_interval))
         self.minimize_node_count = minimize_node_count
+        self.complexity_mode = complexity_mode
+        self.memetic_mode = memetic_mode
+        self.use_structural_key = bool(use_structural_key)
         self.objectives = tuple(objectives)
         # Okapi seeds one singleton tree per model; cap initial population_size to model count
         # before diverse island seeding expands the population up to target population_size.
@@ -132,8 +138,10 @@ class HeterogeneousIslandOkapi:
                 mutation_strength=mutation_strength,
                 max_depth=max_depth,
                 max_nodes=max_nodes,
-                use_structural_key=True,
+                use_structural_key=self.use_structural_key,
                 memetic_trials=memetic_trials,
+                memetic_mode=memetic_mode,
+                complexity_mode=complexity_mode,
                 show_progress=False,
             )
             _seed_island_population(island, np.random.default_rng(seed + 1009 * idx + 17), n_seeds_per_island)
@@ -204,13 +212,16 @@ class HeterogeneousIslandOkapi:
             len(all_trees),
             self.objectives,
             self.minimize_node_count,
+            complexity_mode=self.complexity_mode,
         )
 
-    def select_pareto_tree(self, *, se_factor: float = 1.0, row_loss_fn=None) -> Tuple[Tree, dict]:
+    def select_pareto_tree(self, *, se_factor: float = 1.0, row_loss_fn=None, complexity_mode: str | None = None) -> Tuple[Tree, dict]:
         """Select from the unified multi-island Pareto front using the paired 1-SE rule."""
+        mode = self.complexity_mode if complexity_mode is None else complexity_mode
         return select_pareto_1se(
             self.pareto_trees,
             self.gt_tensor,
             se_factor=se_factor,
             row_loss_fn=row_loss_fn,
+            complexity_mode=mode,
         )

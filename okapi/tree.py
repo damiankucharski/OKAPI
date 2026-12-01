@@ -104,6 +104,16 @@ class Tree:
         return len(self.nodes["value_nodes"]) + len(self.nodes["op_nodes"])
 
     @property
+    def param_count(self) -> int:
+        """Total number of free continuous parameters across all operator nodes in the tree."""
+        return sum(int(getattr(node, "param_count", 0)) for node in self.nodes["op_nodes"])
+
+    @property
+    def total_complexity(self) -> int:
+        """Parameter-free MDL/DOF complexity: structural nodes plus continuous parameters."""
+        return self.nodes_count + self.param_count
+
+    @property
     def depth(self) -> int:
         """
         Maximum depth of the tree, measured in node levels.

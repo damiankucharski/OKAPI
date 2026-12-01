@@ -258,6 +258,11 @@ class OperatorNode(Node):
     def op(self, x):
         return x
 
+    @property
+    def param_count(self) -> int:
+        """Number of free continuous parameters carried by this operator node."""
+        return 0
+
     def mutate_params(self, mutation_strength: float = 0.1) -> bool:
         """
         Mutate node parameters. Override in parametrized nodes.
@@ -346,6 +351,10 @@ class LogitMeanNode(OperatorNode):
     @property
     def code(self) -> str:
         return f"LMN[{self.temperature:.1f},{self.shift:.1f}]"
+
+    @property
+    def param_count(self) -> int:
+        return 2
 
     def op(self, x):
         xc = B.clip(x, self._EPS, 1.0 - self._EPS)
@@ -491,6 +500,11 @@ class WeightedMeanNode(OperatorNode):
         w = B.tensor(self._weights)
         return w
 
+    @property
+    def param_count(self) -> int:
+        # Simplex constraint (sum(w) == 1) leaves K - 1 free continuous degrees of freedom.
+        return max(0, len(self._weights) - 1)
+
     @staticmethod
     def create_node(children: Sequence[ValueNode]):  # TODO: add tests for that function
         logger.debug(f"Creating WeightedMeanNode with {len(children)} children")
@@ -617,6 +631,10 @@ class WeightedLogitMeanNode(OperatorNode):
     def weights(self):
         return B.tensor(self._weights)
 
+    @property
+    def param_count(self) -> int:
+        return len(self._weights) + 1
+
     def op(self, x):
         xc = B.clip(x, self._EPS, 1.0 - self._EPS)
         weight_shape = (-1, *([1] * (len(x.shape) - 1)))
@@ -731,6 +749,11 @@ class ClassWeightedLogitNode(OperatorNode):
         flat = ",".join(f"{w:.1f}" for w in self._weights.ravel()[:8])
         return f"CWLM[{self._weights.shape[0]}x{self._weights.shape[1]}:{flat}]"
 
+    @property
+    def param_count(self) -> int:
+        n_ch = self._weights.shape[1] if self._weights.ndim == 2 else 1
+        return int(self._weights.size) + (1 if n_ch == 1 else 0)
+
     def _ensure_shape(self, n_inputs: int, n_channels: int) -> None:
         if self._weights.ndim != 2 or self._weights.shape != (n_inputs, n_channels):
             # Broadcast or resize safely if a node was attached to a new channel count.
@@ -800,9 +823,32 @@ class ClassWeightedLogitNode(OperatorNode):
         return child_node
 
     def mutate_params(self, mutation_strength: float = 0.1) -> bool:
-        noise = np.random.normal(0.0, mutation_strength * 3.0, size=self._weights.shape)
-        self._weights = np.clip(self._weights + noise, 0.0, self._W_MAX)
-        self._bias = float(np.clip(self._bias + np.random.normal(0.0, mutation_strength * 2.0), -self._B_MAX, self._B_MAX))
+        n_in, n_ch = self._weights.shape
+        if n_ch == 1:
+            noise = np.random.normal(0.0, mutation_strength * 3.0, size=self._weights.shape)
+            self._weights = np.clip(self._weights + noise, 0.0, self._W_MAX)
+            self._bias = float(np.clip(self._bias + np.random.normal(0.0, mutation_strength * 2.0), -self._B_MAX, self._B_MAX))
+            return True
+        # Structured 2D matrix perturbation: single (model, class) entry, row/column slice,
+        # or dimension-scaled dense perturbation so high-dimensional weight matrices remain searchable.
+        mode = int(np.random.randint(3))
+        if mode == 0:
+            i = int(np.random.randint(n_in))
+            c = int(np.random.randint(n_ch))
+            self._weights[i, c] = float(np.clip(self._weights[i, c] + np.random.normal(0.0, mutation_strength * 8.0), 0.0, self._W_MAX))
+        elif mode == 1:
+            if np.random.rand() < 0.5:
+                i = int(np.random.randint(n_in))
+                noise = np.random.normal(0.0, mutation_strength * 4.0, size=n_ch)
+                self._weights[i, :] = np.clip(self._weights[i, :] + noise, 0.0, self._W_MAX)
+            else:
+                c = int(np.random.randint(n_ch))
+                noise = np.random.normal(0.0, mutation_strength * 4.0, size=n_in)
+                self._weights[:, c] = np.clip(self._weights[:, c] + noise, 0.0, self._W_MAX)
+        else:
+            scale = mutation_strength * 3.0 / float(np.sqrt(max(1.0, self._weights.size / 4.0)))
+            noise = np.random.normal(0.0, scale, size=self._weights.shape)
+            self._weights = np.clip(self._weights + noise, 0.0, self._W_MAX)
         return True
 
     @staticmethod
@@ -813,7 +859,14 @@ class ClassWeightedLogitNode(OperatorNode):
             shape = B.shape(children[0].value)
             if len(shape) >= 2:
                 n_ch = int(shape[-1])
-        weights = np.exp(np.random.normal(0.0, 0.5, size=(n_in, n_ch)))
+        if n_ch > 1:
+            # Start near class-shared per-model weights with mild class jitter so the node
+            # does not begin with destructive high-dimensional class-channel noise.
+            base = np.exp(np.random.normal(0.0, 0.35, size=(n_in, 1)))
+            jitter = np.exp(np.random.normal(0.0, 0.15, size=(n_in, n_ch)))
+            weights = base * jitter
+        else:
+            weights = np.exp(np.random.normal(0.0, 0.5, size=(n_in, n_ch)))
         return ClassWeightedLogitNode(children, weights, bias=0.0)
 
 
@@ -854,6 +907,10 @@ class SpreadDampenedMeanNode(OperatorNode):
     @property
     def code(self) -> str:
         return f"SDM[{self.w_low:.1f},{self.w_high:.1f},{self.tau:.1f},{self.gamma:.1f}]"
+
+    @property
+    def param_count(self) -> int:
+        return 4
 
     def _combine(self, inputs):
         n_in = len(inputs)
@@ -1064,6 +1121,10 @@ class ThresholdNode(OperatorNode):
     def code(self) -> str:
         # Include threshold in code for proper duplicate detection
         return f"TH{self.strclose}[{self.threshold:.1f}]".upper()
+
+    @property
+    def param_count(self) -> int:
+        return 1
 
     def op(self, x):
         orig_shape = B.shape(x)

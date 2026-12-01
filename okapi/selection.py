@@ -36,16 +36,22 @@ def select_pareto_1se(
     *,
     se_factor: float = 1.0,
     row_loss_fn: Callable[[Tensor, Tensor], np.ndarray] | None = None,
+    complexity_mode: str = "dof",
 ) -> Tuple[Tree, dict]:
     """Select the most parsimonious Pareto tree within ``se_factor`` paired SEs of the best.
 
     Evaluates every candidate on the existing fitting labels without requiring an extra
     validation split. Setting ``se_factor=0.0`` recovers the empirical minimum-loss tree.
+    With ``complexity_mode="dof"`` (default), parsimony accounts for both structural nodes
+    and continuous operator degrees of freedom (``nodes_count + param_count``); with
+    ``complexity_mode="nodes"``, only ``nodes_count`` is used.
     """
     if not trees:
         raise ValueError("Cannot select from an empty Pareto front")
     if se_factor < 0:
         raise ValueError("se_factor must be nonnegative")
+    if complexity_mode not in ("dof", "nodes"):
+        raise ValueError(f"Unknown complexity_mode: {complexity_mode!r} (expected 'dof' or 'nodes')")
     loss_fn = row_brier_loss if row_loss_fn is None else row_loss_fn
     losses = [np.asarray(loss_fn(tree.predict(clear_cache=True), gt), dtype=np.float64).ravel() for tree in trees]
     means = np.array([float(arr.mean()) for arr in losses], dtype=np.float64)
@@ -53,11 +59,23 @@ def select_pareto_1se(
     best_losses = losses[best_idx]
     n = len(best_losses)
 
-    # Sort candidates from simplest to most complex (nodes_count, distinct models, mean loss).
-    order = sorted(
-        range(len(trees)),
-        key=lambda i: (trees[i].nodes_count, _distinct_models(trees[i]), means[i]),
-    )
+    # Sort candidates from simplest to most complex.
+    if complexity_mode == "dof":
+        order = sorted(
+            range(len(trees)),
+            key=lambda i: (
+                trees[i].total_complexity,
+                trees[i].nodes_count,
+                trees[i].param_count,
+                _distinct_models(trees[i]),
+                means[i],
+            ),
+        )
+    else:
+        order = sorted(
+            range(len(trees)),
+            key=lambda i: (trees[i].nodes_count, _distinct_models(trees[i]), means[i]),
+        )
     chosen_idx = best_idx
     chosen_se = 0.0
     for idx in order:
@@ -76,11 +94,16 @@ def select_pareto_1se(
     diagnostics = {
         "best_idx": best_idx,
         "best_nodes": trees[best_idx].nodes_count,
+        "best_params": trees[best_idx].param_count,
+        "best_complexity": trees[best_idx].total_complexity,
         "best_mean_loss": float(means[best_idx]),
         "chosen_idx": chosen_idx,
         "chosen_nodes": trees[chosen_idx].nodes_count,
+        "chosen_params": trees[chosen_idx].param_count,
+        "chosen_complexity": trees[chosen_idx].total_complexity,
         "chosen_mean_loss": float(means[chosen_idx]),
         "paired_se": chosen_se,
         "se_factor": float(se_factor),
+        "complexity_mode": complexity_mode,
     }
     return trees[chosen_idx], diagnostics
