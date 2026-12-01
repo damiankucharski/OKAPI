@@ -535,6 +535,16 @@ class Tree:
         )
         return loaded, current_tensors
 
+    def structural_key(self) -> tuple:
+        """Exact immutable program identity preserving topology and full-precision parameters."""
+        records = []
+        pending = [self.root]
+        while pending:
+            node = pending.pop()
+            records.append((type(node), len(node.children), _node_parameters(node)))
+            pending.extend(reversed(node.children))
+        return tuple(records)
+
     def __repr__(self):
         """
         Get a string representation of the tree.
@@ -543,3 +553,20 @@ class Tree:
             A string representation formed by concatenating the code of all nodes
         """
         return "_".join(node.code for node in self.root.get_nodes())
+
+
+def _node_parameters(node: Node) -> tuple:
+    """Return an immutable exact parameter tuple for deduplication."""
+    if isinstance(node, ValueNode):
+        return (node.id,)
+    params = []
+    for attr in ("_weights", "_bias", "threshold", "closest", "temperature", "shift", "w_low", "w_high", "tau", "gamma"):
+        if hasattr(node, attr):
+            val = getattr(node, attr)
+            if isinstance(val, np.ndarray):
+                params.append((attr, tuple(map(float, val.ravel())), val.shape))
+            elif isinstance(val, list):
+                params.append((attr, tuple(float(v) for v in val)))
+            else:
+                params.append((attr, val))
+    return tuple(params)

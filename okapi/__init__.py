@@ -19,8 +19,8 @@ import sys
 
 from loguru import logger
 
-# Configure loguru logger
-log_level = os.environ.get("OKAPI_LOG_LEVEL", "INFO")
+# Configure loguru logger (WARNING by default to avoid inner-loop overhead; override via OKAPI_LOG_LEVEL)
+log_level = os.environ.get("OKAPI_LOG_LEVEL", "WARNING")
 logger.remove()  # Remove default handler
 logger.add(sys.stderr, level=log_level)
 
