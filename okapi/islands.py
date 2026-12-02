@@ -8,6 +8,7 @@ from typing import Callable, Iterable, List, Sequence, Tuple, Type, Union
 import numpy as np
 
 import okapi.lib_types as lib_types
+from okapi.fitness import average_precision_fitness
 from okapi.node import OperatorNode, ValueNode
 from okapi.okapi import Okapi
 from okapi.operators import (
@@ -23,10 +24,11 @@ from okapi.operators import (
     WEIGHTED_LOGIT_MEAN,
     WEIGHTED_MEAN,
 )
-from okapi.pareto import maximize
+from okapi.pareto import maximize, sort_by_optimal_point_proximity
 from okapi.population import choose_pareto
 from okapi.selection import select_pareto_1se
 from okapi.tree import Tree
+from okapi.utils import mark_paths
 
 DEFAULT_ISLAND_PALETTES: Tuple[Tuple[Type[OperatorNode], ...], ...] = (
     # Island 0: additive, logit calibration, and class-specialist routing
@@ -37,12 +39,39 @@ DEFAULT_ISLAND_PALETTES: Tuple[Tuple[Type[OperatorNode], ...], ...] = (
     (MEAN, MIN, MAX, WEIGHTED_LOGIT_MEAN, FAR_THRESHOLD, CLOSE_THRESHOLD, SPREAD_DAMPENED, PROB_XOR),
 )
 
+DEFAULT_MAX_WIDE_SEED_INPUTS = 8
+DEFAULT_MAX_RANDOM_SEED_INPUTS = 6
+_WIDE_SEED_OPERATORS = (CLASS_WEIGHTED_LOGIT, SPREAD_DAMPENED, WEIGHTED_LOGIT_MEAN, LOGIT_MEAN)
 
-def _seed_island_population(island: Okapi, rng: np.random.Generator, n_seeds: int) -> None:
-    """Seed an island with diverse shallow trees drawn strictly from its own operator palette."""
+
+def _count_distinct_models(preds_source: Union[Path, str, Iterable[Path], Iterable[str]]) -> int:
+    """Count distinct model IDs that ``Okapi._build_train_tensors`` will load."""
+    if isinstance(preds_source, (str, Path)):
+        paths = list(Path(preds_source).glob("*"))
+    else:
+        source_list = [Path(p) for p in preds_source]
+        marked, all_same = mark_paths(source_list)
+        if not all_same:
+            raise ValueError("preds_source entries must all be files or all be directories")
+        if marked and marked[0] == "dir":
+            paths = [p for d in source_list for p in d.glob("*")]
+        else:
+            paths = source_list
+    return len({p.name for p in paths})
+
+
+def _seed_island_population(
+    island: Okapi,
+    rng: np.random.Generator,
+    n_seeds: int,
+    *,
+    max_wide_inputs: int = DEFAULT_MAX_WIDE_SEED_INPUTS,
+    max_random_inputs: int = DEFAULT_MAX_RANDOM_SEED_INPUTS,
+) -> None:
+    """Append diverse shallow trees to an island while preserving its initial single-model trees."""
     ids, models = island.ids, island.models
     k = len(ids)
-    max_inputs = min(k, 8) if island.max_nodes is None else min(k, 8, island.max_nodes - 1)
+    max_inputs = min(k, max_wide_inputs) if island.max_nodes is None else min(k, max_wide_inputs, island.max_nodes - 1)
     if max_inputs < 2 or (island.max_depth is not None and island.max_depth < 3):
         return
     ops = list(island.allowed_ops)
@@ -52,14 +81,14 @@ def _seed_island_population(island: Okapi, rng: np.random.Generator, n_seeds: in
     wide_size = min(k, max_inputs)
     if wide_size >= 3:
         for op_cls in ops:
-            if op_cls in (CLASS_WEIGHTED_LOGIT, SPREAD_DAMPENED, WEIGHTED_LOGIT_MEAN, LOGIT_MEAN):
+            if op_cls in _WIDE_SEED_OPERATORS:
                 pick = np.arange(wide_size) if wide_size == k else rng.choice(k, size=wide_size, replace=False)
                 root = ValueNode(None, models[int(pick[0])], ids[int(pick[0])])
                 children = [ValueNode(None, models[int(j)], ids[int(j)]) for j in pick[1:]]
                 root.add_child(op_cls.create_node(children))
                 seeds.append(Tree.create_tree_from_root(root))
+    hi = min(max_inputs, max_random_inputs)
     for _ in range(n_seeds):
-        hi = min(max_inputs, 6)
         size = int(rng.integers(2, hi + 1))
         pick = rng.choice(k, size=size, replace=False)
         root = ValueNode(None, models[int(pick[0])], ids[int(pick[0])])
@@ -68,7 +97,6 @@ def _seed_island_population(island: Okapi, rng: np.random.Generator, n_seeds: in
         root.add_child(op_cls.create_node(children))
         seeds.append(Tree.create_tree_from_root(root))
     island.population += seeds
-    island.population_size = max(island.population_size, min(len(island.population), island.population_size + 4))
     island.fitnesses = None
 
 
@@ -90,8 +118,8 @@ class HeterogeneousIslandOkapi:
         population_size: int = 12,
         population_multiplier: int = 2,
         tournament_size: int = 3,
-        minimize_node_count: bool = True,
-        objective_functions: Sequence[Callable[[Tree, lib_types.Tensor], float]] = (),
+        minimize_complexity: bool = True,
+        objective_functions: Sequence[Callable[[Tree, lib_types.Tensor], float]] = (average_precision_fitness,),
         objectives: Sequence[Callable[[float, float], bool]] = (maximize,),
         backend: Union[str, None] = None,
         seed: int = 0,
@@ -100,22 +128,24 @@ class HeterogeneousIslandOkapi:
         max_depth: int | None = None,
         max_nodes: int | None = 25,
         migration_interval: int = 10,
+        migration_count: int = 1,
         memetic_trials: int = 0,
         complexity_mode: str = "dof",
-        use_structural_key: bool = True,
         n_seeds_per_island: int = 10,
+        max_wide_seed_inputs: int = DEFAULT_MAX_WIDE_SEED_INPUTS,
+        max_random_seed_inputs: int = DEFAULT_MAX_RANDOM_SEED_INPUTS,
     ):
         if not palettes:
             raise ValueError("Provide at least one island operator palette")
         self.palettes = tuple(tuple(p) for p in palettes)
         self.migration_interval = max(1, int(migration_interval))
-        self.minimize_node_count = minimize_node_count
+        self.migration_count = max(1, int(migration_count))
+        self.minimize_complexity = minimize_complexity
         self.complexity_mode = complexity_mode
-        self.use_structural_key = bool(use_structural_key)
         self.objectives = tuple(objectives)
-        # Okapi seeds one singleton tree per model; cap initial population_size to model count
-        # before diverse island seeding expands the population up to target population_size.
-        n_available = len(list(Path(preds_source).glob("*"))) if isinstance(preds_source, (str, Path)) else len(list(preds_source))
+        # Okapi seeds one singleton tree per model; cap initial population_size to distinct model count
+        # before diverse island seeding appends shallow multi-model trees alongside those singletons.
+        n_available = _count_distinct_models(preds_source)
         init_pop = max(2, min(population_size, n_available))
         init_tourn = max(2, min(tournament_size, init_pop))
         self.islands: List[Okapi] = []
@@ -126,7 +156,7 @@ class HeterogeneousIslandOkapi:
                 population_size=init_pop,
                 population_multiplier=population_multiplier,
                 tournament_size=init_tourn,
-                minimize_node_count=minimize_node_count,
+                minimize_node_count=minimize_complexity,
                 objective_functions=objective_functions,
                 objectives=objectives,
                 allowed_ops=ops,
@@ -136,12 +166,18 @@ class HeterogeneousIslandOkapi:
                 mutation_strength=mutation_strength,
                 max_depth=max_depth,
                 max_nodes=max_nodes,
-                use_structural_key=self.use_structural_key,
+                use_structural_key=True,
                 memetic_trials=memetic_trials,
                 complexity_mode=complexity_mode,
                 show_progress=False,
             )
-            _seed_island_population(island, np.random.default_rng(seed + 1009 * idx + 17), n_seeds_per_island)
+            _seed_island_population(
+                island,
+                np.random.default_rng(seed + 1009 * idx + 17),
+                n_seeds_per_island,
+                max_wide_inputs=max_wide_seed_inputs,
+                max_random_inputs=max_random_seed_inputs,
+            )
             island.population_size = max(init_pop, min(population_size, len(island.population)))
             island.tournament_size = max(2, min(tournament_size, island.population_size))
             self.islands.append(island)
@@ -157,17 +193,24 @@ class HeterogeneousIslandOkapi:
     def _migrate_ring(self) -> None:
         if len(self.islands) < 2:
             return
-        migrants: List[Tree] = []
+        migrants_per_island: List[List[Tree]] = []
         for isl in self.islands:
+            if isl.fitnesses is None:
+                migrants_per_island.append([])
+                continue
             p_trees = isl.pareto_trees
             p_fits = np.asarray(isl.pareto_fitnesses)
-            best_i = int(np.argmax(p_fits[:, 0]))
-            migrants.append(p_trees[best_i].copy())
+            _, ranked = sort_by_optimal_point_proximity(p_fits, self.objectives)
+            top_indices = ranked[: self.migration_count]
+            migrants_per_island.append([p_trees[int(i)].copy() for i in top_indices])
         for idx, target in enumerate(self.islands):
-            donor = migrants[(idx - 1) % len(self.islands)]
+            donors = migrants_per_island[(idx - 1) % len(self.islands)]
             existing_keys = {t.structural_key() for t in target.population}
-            if donor.structural_key() not in existing_keys:
-                target.additional_population.append(donor)
+            for donor in donors:
+                key = donor.structural_key()
+                if key not in existing_keys:
+                    target.additional_population.append(donor)
+                    existing_keys.add(key)
 
     def train(self, iterations: int, *, max_evaluations: int | None = None) -> None:
         """Evolve all islands in lockstep with periodic ring migration and optional eval budget."""
@@ -194,6 +237,8 @@ class HeterogeneousIslandOkapi:
         all_fits: List[np.ndarray] = []
         seen = set()
         for isl in self.islands:
+            if isl.fitnesses is None:
+                continue
             p_trees = isl.pareto_trees
             p_fits = np.asarray(isl.pareto_fitnesses)
             for tree, fit in zip(p_trees, p_fits, strict=True):
@@ -202,13 +247,15 @@ class HeterogeneousIslandOkapi:
                     seen.add(key)
                     all_trees.append(tree)
                     all_fits.append(fit)
+        if not all_trees:
+            raise RuntimeError("No islands have been evaluated yet. Run train() first.")
         fits_arr = np.vstack(all_fits)
         return choose_pareto(
             all_trees,
             fits_arr,
             len(all_trees),
             self.objectives,
-            self.minimize_node_count,
+            self.minimize_complexity,
             complexity_mode=self.complexity_mode,
         )
 

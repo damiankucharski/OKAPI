@@ -340,3 +340,62 @@ def test_elite_memetic_and_dof_islands_run_end_to_end(tmp_path):
     assert best_tree.nodes_count <= 15
     assert diag["complexity_mode"] == "dof"
     assert diag["chosen_complexity"] == best_tree.total_complexity
+
+
+def test_islands_default_objective_tight_budget_and_sharded_dirs(tmp_path):
+    set_backend("numpy")
+    set_postprocessing_function(lambda x: x)
+    rng = np.random.default_rng(123)
+    # 5 shard directories containing only 3 distinct models -> must cap init_pop at 3, not 5.
+    shard_dirs = []
+    gt_paths = []
+    for shard in range(5):
+        sdir = tmp_path / f"shard_{shard}"
+        sdir.mkdir()
+        y = rng.integers(0, 2, size=20)
+        for m in range(3):
+            p = np.clip(np.where(y == 1, 0.72, 0.28) + rng.normal(0, 0.12, 20), 0.02, 0.98)[:, None]
+            np.save(sdir / f"m{m}.npy", p)
+        gpath = tmp_path / f"gt_{shard}.npy"
+        np.save(gpath, y)
+        shard_dirs.append(sdir)
+        gt_paths.append(gpath)
+
+    # Default objective_functions must work out of the box, and tight max_evaluations
+    # stopping after island 0 must still produce a usable merged Pareto front.
+    engine = HeterogeneousIslandOkapi(
+        preds_source=shard_dirs,
+        gt_path=gt_paths,
+        population_size=10,
+        tournament_size=2,
+        migration_count=2,
+        minimize_complexity=True,
+        n_seeds_per_island=2,
+        seed=0,
+    )
+    assert len(engine.islands[0].ids) == 3
+    engine.train(iterations=5, max_evaluations=1)
+    assert len(engine.pareto_trees) >= 1
+    tree, _ = engine.select_pareto_tree(se_factor=1.0)
+    assert tree.nodes_count >= 1
+
+
+def test_streaming_calculate_matches_op_for_new_operators():
+    set_backend("numpy")
+    set_postprocessing_function(lambda x: x)
+    rng = np.random.default_rng(31)
+    xs = [rng.uniform(0.05, 0.95, size=(16, 1)) for _ in range(4)]
+    stacked = np.stack(xs, axis=0)
+
+    def _eval_both(op_cls, *args):
+        root = ValueNode(None, xs[0], "m0")
+        children = [ValueNode(None, xs[i], f"m{i}") for i in range(1, len(xs))]
+        op_node = op_cls(children, *args)
+        root.add_child(op_node)
+        streamed = Tree.create_tree_from_root(root).predict(clear_cache=True)
+        batched = op_node.op(stacked)
+        np.testing.assert_allclose(streamed, batched, atol=1e-12)
+
+    _eval_both(ClassWeightedLogitNode, np.array([[1.2], [0.5], [2.1], [0.3]]), 0.4)
+    _eval_both(SpreadDampenedMeanNode, 0.8, 4.5, 0.7, 3.0)
+    _eval_both(ProbXorNode)

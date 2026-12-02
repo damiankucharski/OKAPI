@@ -714,6 +714,15 @@ class WeightedLogitMeanNode(OperatorNode):
         return WeightedLogitMeanNode(children, weights, bias=bias)
 
 
+def _to_centered_logits(tensor, eps: float, binary: bool):
+    """Map probabilities to logits (binary) or zero-centered log-probabilities (multiclass)."""
+    xc = B.clip(tensor, eps, 1.0 - eps)
+    if binary:
+        return B.log(xc) - B.log(1.0 - xc)
+    logp = B.log(xc)
+    return logp - B.unsqueeze(B.mean(logp, axis=-1), -1)
+
+
 class ClassWeightedLogitNode(OperatorNode):
     """Per-(input, class) nonnegative logit weighting for class-specialist routing.
 
@@ -765,50 +774,35 @@ class ClassWeightedLogitNode(OperatorNode):
                 w[:rows, :cols] = self._weights[:rows, :cols]
             self._weights = w
 
-    def op(self, x):
-        xc = B.clip(x, self._EPS, 1.0 - self._EPS)
-        n_in = B.shape(x)[0]
-        n_ch = B.shape(x)[-1]
-        self._ensure_shape(n_in, n_ch)
-        w_t = B.to_device(B.tensor(self._weights), x)
-        w_shape = (n_in, *([1] * (len(B.shape(x)) - 2)), n_ch)
-        w = B.reshape(w_t, w_shape)
-        if n_ch == 1:
-            z = B.log(xc) - B.log(1.0 - xc)
-            m = B.sum(w * z, axis=0) + self._bias
-            m = B.clip(m, -self._CLAMP, self._CLAMP)
-            return 1.0 / (1.0 + B.exp(-m))
-        logp = B.log(xc)
-        centered = logp - B.unsqueeze(B.mean(logp, axis=-1), -1)
-        m = B.sum(w * centered, axis=0)
-        m = B.clip(m, -self._CLAMP, self._CLAMP)
-        return B.exp(m)
-
-    def calculate(self):
-        inputs = list(self._stream_inputs())
-        n_in = len(inputs)
-        n_ch = B.shape(inputs[0])[-1]
-        self._ensure_shape(n_in, n_ch)
+    def _reduce_inputs(self, inputs, n_in: int):
         running_sum = None
-        binary = n_ch == 1
+        binary = False
+        n_ch = 1
         for i, tensor in enumerate(inputs):
-            xc = B.clip(tensor, self._EPS, 1.0 - self._EPS)
+            if i == 0:
+                n_ch = B.shape(tensor)[-1]
+                binary = n_ch == 1
+                self._ensure_shape(n_in, n_ch)
+            z = _to_centered_logits(tensor, self._EPS, binary)
             if binary:
-                transformed = B.log(xc) - B.log(1.0 - xc)
-                weighted = transformed * float(self._weights[i, 0])
+                weighted = z * float(self._weights[i, 0])
             else:
-                logp = B.log(xc)
-                centered = logp - B.unsqueeze(B.mean(logp, axis=-1), -1)
                 row_w = B.to_device(B.tensor(self._weights[i]), tensor)
                 w_shape = (*([1] * (len(B.shape(tensor)) - 1)), n_ch)
-                weighted = centered * B.reshape(row_w, w_shape)
+                weighted = z * B.reshape(row_w, w_shape)
             running_sum = weighted if running_sum is None else running_sum + weighted
         assert running_sum is not None
         if binary and self._bias != 0.0:
             running_sum = running_sum + self._bias
         m = B.clip(running_sum, -self._CLAMP, self._CLAMP)
-        result = 1.0 / (1.0 + B.exp(-m)) if binary else B.exp(m)
-        return PF(result)
+        return 1.0 / (1.0 + B.exp(-m)) if binary else B.exp(m)
+
+    def op(self, x):
+        n_in = B.shape(x)[0]
+        return self._reduce_inputs((x[i] for i in range(n_in)), n_in)
+
+    def calculate(self):
+        return PF(self._reduce_inputs(self._stream_inputs(), len(self.children) + 1))
 
     def add_child(self, child_node: Node):
         assert isinstance(child_node, ValueNode), "Child node of CWLM must be a ValueNode"
@@ -915,24 +909,25 @@ class SpreadDampenedMeanNode(OperatorNode):
         return 4
 
     def _combine(self, inputs):
-        n_in = len(inputs)
-        binary = B.shape(inputs[0])[-1] == 1
-        logits = []
+        # Single-pass Welford mean and variance for O(1) streaming memory across inputs.
+        mean_z = None
+        m2 = None
+        count = 0
+        binary = False
         for tensor in inputs:
-            xc = B.clip(tensor, self._EPS, 1.0 - self._EPS)
-            if binary:
-                logits.append(B.log(xc) - B.log(1.0 - xc))
+            if count == 0:
+                binary = B.shape(tensor)[-1] == 1
+            z = _to_centered_logits(tensor, self._EPS, binary)
+            count += 1
+            if count == 1:
+                mean_z = z
+                m2 = z * 0.0
             else:
-                lp = B.log(xc)
-                logits.append(lp - B.unsqueeze(B.mean(lp, axis=-1), -1))
-        mean_z = logits[0]
-        for z in logits[1:]:
-            mean_z = mean_z + z
-        mean_z = mean_z / float(n_in)
-        sq = (logits[0] - mean_z) ** 2
-        for z in logits[1:]:
-            sq = sq + (z - mean_z) ** 2
-        spread = (sq / float(n_in) + 1e-8) ** 0.5
+                delta = z - mean_z
+                mean_z = mean_z + delta / float(count)
+                m2 = m2 + delta * (z - mean_z)
+        assert mean_z is not None and m2 is not None
+        spread = (m2 / float(count) + 1e-8) ** 0.5
         gate_arg = B.clip(self.gamma * (spread - self.tau), -self._CLAMP, self._CLAMP)
         gate = 1.0 / (1.0 + B.exp(-gate_arg))
         gain = self.w_low + (self.w_high - self.w_low) * gate
@@ -940,12 +935,10 @@ class SpreadDampenedMeanNode(OperatorNode):
         return 1.0 / (1.0 + B.exp(-m)) if binary else B.exp(m)
 
     def op(self, x):
-        inputs = [x[i] for i in range(B.shape(x)[0])]
-        return self._combine(inputs)
+        return self._combine(x[i] for i in range(B.shape(x)[0]))
 
     def calculate(self):
-        inputs = list(self._stream_inputs())
-        return PF(self._combine(inputs))
+        return PF(self._combine(self._stream_inputs()))
 
     def mutate_params(self, mutation_strength: float = 0.1) -> bool:
         self.w_low = float(np.clip(self.w_low + np.random.normal(0.0, mutation_strength * 3.0), 0.05, 30.0))
@@ -984,20 +977,19 @@ class ProbXorNode(OperatorNode):
     def code(self) -> str:
         return "PXOR"
 
-    def op(self, x):
-        n_in = B.shape(x)[0]
-        prod = 1.0 - 2.0 * B.clip(x[0], 0.0, 1.0)
-        for i in range(1, n_in):
-            prod = prod * (1.0 - 2.0 * B.clip(x[i], 0.0, 1.0))
-        return 0.5 * (1.0 - prod)
-
-    def calculate(self):
+    def _reduce_inputs(self, inputs):
         prod = None
-        for tensor in self._stream_inputs():
+        for tensor in inputs:
             term = 1.0 - 2.0 * B.clip(tensor, 0.0, 1.0)
             prod = term if prod is None else prod * term
         assert prod is not None
-        return PF(0.5 * (1.0 - prod))
+        return 0.5 * (1.0 - prod)
+
+    def op(self, x):
+        return self._reduce_inputs(x[i] for i in range(B.shape(x)[0]))
+
+    def calculate(self):
+        return PF(self._reduce_inputs(self._stream_inputs()))
 
     @staticmethod
     def create_node(children):
