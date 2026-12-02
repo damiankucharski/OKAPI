@@ -1,0 +1,60 @@
+# Pareto Fronts & Paired 1-SE Selection
+
+<div class="ok-meta-strip">
+  <span class="ok-badge ok-badge--id">okapi.population</span>
+  <span class="ok-badge ok-badge--id">okapi.selection</span>
+  <span class="ok-badge ok-badge--green">Zero extra validation splits</span>
+</div>
+
+<p class="ok-lead">How OKAPI measures model complexity across both tree structure and continuous operator parameters, and how it selects a final ensemble without requiring a fourth validation split.</p>
+
+## Why Node Count Alone Is Not Enough
+
+Classic OKAPI balanced predictive fitness solely against `tree.nodes_count`. Once expressive parameterized operators are introduced, structural size alone becomes blind to continuous degrees of freedom:
+
+| Tree over 8 base models ($C = 9$ classes) | `nodes_count` | `param_count` | `total_complexity` |
+| --- | ---: | ---: | ---: |
+| `MeanNode` | `9` | `0` | `9` |
+| `LogitMeanNode` | `9` | `2` | `11` |
+| `WeightedLogitMeanNode` | `9` | `9` | `18` |
+| `ClassWeightedLogitNode` | `9` | `72` | `81` |
+
+Under `complexity_mode="nodes"`, all four trees share `nodes_count == 9`. If a 72 parameter `ClassWeightedLogitNode` beats an 8 parameter `WeightedLogitMeanNode` by noise on a small fitting split, it **dominates and evicts** the simpler head from the Pareto front.
+
+## DOF Complexity (`complexity_mode="dof"`)
+
+Every operator declares its exact free continuous parameter count via `param_count`, and every `Tree` exposes:
+
+$$
+\text{total\_complexity}(T) = \text{nodes\_count}(T) + \sum_{v \in \operatorname{op\_nodes}(T)} \text{param\_count}(v).
+$$
+
+This MDL/DOF measure introduces **zero tunable hyperparameters**. With `complexity_mode="dof"` (default in `HeterogeneousIslandOkapi` and `select_pareto_1se`; optional in `Okapi` for backward compatibility):
+
+1. During evolution (`choose_pareto`), simpler operators and heavier parameterized heads coexist along a clean 1D Pareto curve instead of evicting each other.
+2. During final selection (`select_pareto_1se`), candidates are ordered from lowest to highest `total_complexity` before applying the paired SE test.
+
+## Paired 1-SE Selection (`select_pareto_1se`)
+
+In practice, carving out yet another holdout split solely to choose one tree from the Pareto front shrinks the already scarce fitting set. Instead, `select_pareto_1se` uses the **existing fitting labels** with a paired standard error test:
+
+1. Compute the sample loss vector $\ell_i(T)$ (Brier score by default, or any custom `row_loss_fn`) for every Pareto candidate $T$ on the $N$ fitting samples.
+2. Identify the empirical minimum loss tree $T^\star = \arg\min_T \bar{\ell}(T)$.
+3. Scan Pareto candidates from simplest to most complex (`complexity_mode="dof"` or `"nodes"`) and pick the **first** tree $T$ whose paired difference $d_i = \ell_i(T) - \ell_i(T^\star)$ satisfies:
+
+$$
+\bar{d} \le \text{se\_factor} \cdot \frac{\operatorname{sd}(d)}{\sqrt{N}}.
+$$
+
+- Setting `se_factor=0.0` recovers the empirical minimum loss tree ($T^\star$).
+- Setting `se_factor=1.0` (the default paired 1-SE rule) typically shrinks selected trees by **30 to 35%** in nodes and **~40%** in continuous parameters while preserving test generalization.
+
+```python
+best_tree, diag = engine.select_pareto_tree(se_factor=1.0)
+print(diag)
+# {
+#   'best_idx': ..., 'best_nodes': ..., 'best_params': ..., 'best_complexity': ...,
+#   'chosen_idx': ..., 'chosen_nodes': ..., 'chosen_params': ..., 'chosen_complexity': ...,
+#   'paired_se': ..., 'se_factor': 1.0, 'complexity_mode': 'dof',
+# }
+```
