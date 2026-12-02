@@ -19,12 +19,16 @@ import sys
 
 from loguru import logger
 
-# Configure loguru logger
-log_level = os.environ.get("OKAPI_LOG_LEVEL", "INFO")
+# Configure loguru logger (WARNING by default to avoid inner-loop overhead; override via OKAPI_LOG_LEVEL)
+log_level = os.environ.get("OKAPI_LOG_LEVEL", "WARNING")
 logger.remove()  # Remove default handler
 logger.add(sys.stderr, level=log_level)
 
 
-from okapi.okapi import Okapi  # noqa E402
+from okapi.islands import HeterogeneousIslandOkapi  # noqa: E402
+from okapi.okapi import Okapi  # noqa: E402
+from okapi.selection import select_pareto_1se  # noqa: E402
+
+__all__ = ["HeterogeneousIslandOkapi", "Okapi", "select_pareto_1se"]
 
 logger.trace(f"{Okapi}")
