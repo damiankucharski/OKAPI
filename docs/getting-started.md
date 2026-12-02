@@ -6,7 +6,7 @@
   <span class="ok-badge ok-badge--green">NumPy & PyTorch</span>
 </div>
 
-<p class="ok-lead">Install OKAPI, structure your base-model prediction files, evolve a fusion tree, and deploy it on held-out test data.</p>
+<p class="ok-lead">Install OKAPI, structure your base model prediction files, evolve a fusion tree, and deploy it on test data.</p>
 
 ## Installation
 
@@ -28,9 +28,9 @@
 
 ## Input Data Format
 
-OKAPI operates directly on saved base-model predictions and ground-truth labels on the **fitting split** (e.g., validation or out-of-fold predictions).
+OKAPI operates directly on saved base model predictions and ground truth labels on the **fitting split** (for example, validation or cross validated predictions).
 
-- **Binary classification:** each model file stores positive-class probabilities of shape `[N, 1]` in `[0, 1]`; ground truth has shape `[N]` (or `[N, 1]`) with integer labels `{0, 1}`.
+- **Binary classification:** each model file stores positive class probabilities of shape `[N, 1]` in `[0, 1]`; ground truth has shape `[N]` (or `[N, 1]`) with integer labels `{0, 1}`.
 - **Multiclass classification:** each model file stores class probability vectors of shape `[N, C]` summing to `1` along the last axis; ground truth has shape `[N]` with integer class indices `0 .. C - 1`.
 - **Supported `preds_source` layouts:**
   - a single directory containing one `.npy` (NumPy backend) or `.pt` (PyTorch backend) file per base model,
@@ -38,9 +38,9 @@ OKAPI operates directly on saved base-model predictions and ground-truth labels 
   - a list of shard directories whose files share the same model basenames (OKAPI concatenates each model across shards along the sample axis).
 
 !!! tip "Multiclass postprocessing"
-    Logit-space operators (`LOGIT_MEAN`, `WEIGHTED_LOGIT_MEAN`, `CLASS_WEIGHTED_LOGIT`, `SPREAD_DAMPENED`) emit unnormalized positive scores `exp(m)` for multiclass inputs and rely on the tree postprocessing function to renormalize onto the simplex. Pass `postprocessing_function=scale_vector_to_sum_1` (from `okapi.functions`) whenever `C > 2`.
+    Logit operators (`LOGIT_MEAN`, `WEIGHTED_LOGIT_MEAN`, `CLASS_WEIGHTED_LOGIT`, `SPREAD_DAMPENED`) emit unnormalized positive scores `exp(m)` for multiclass inputs and rely on the tree postprocessing function to renormalize onto the simplex. Pass `postprocessing_function=scale_vector_to_sum_1` (from `okapi.functions`) whenever `C > 2`.
 
-## End-to-End Example
+## Complete Example
 
 ### 1. Prepare Fitting and Test Predictions
 
@@ -104,7 +104,7 @@ best_tree, diag = engine.select_pareto_tree(se_factor=1.0)
 print(f"Chosen tree: {best_tree}")
 print(f"Nodes: {diag['chosen_nodes']}, Continuous params: {diag['chosen_params']}")
 
-# Evaluate on held-out test predictions (from directory or in-memory dict)
+# Evaluate on test predictions (from a directory or an in memory dict)
 test_preds = best_tree.do_pred_on_another_tensors(preds_directory=test_dir)
 ```
 
@@ -115,7 +115,7 @@ best_tree.save_tree_architecture("artifacts/best_ensemble.pkl")
 loaded_tree, _ = best_tree.load_tree("artifacts/best_ensemble.pkl", test_dir)
 ```
 
-## Single-Population Usage
+## Single Population Usage
 
 If you want a single homogeneous population with a custom operator subset, use `Okapi` directly:
 

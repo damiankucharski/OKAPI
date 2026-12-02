@@ -2,23 +2,23 @@
 
 # OKAPI
 
-**Evolutionary ensemble model fusion through genetic programming, heterogeneous islands, and DOF-aware Pareto selection.**
+**Evolutionary ensemble model fusion through genetic programming, heterogeneous islands, and complexity aware Pareto selection.**
 
-Standard stacking meta-learners fit opaque dense models across every available base predictor, often overfitting small fitting splits or wasting inference budget on redundant models. **OKAPI** evolves compact, interpretable fusion trees directly over base-model probability predictions—combining algebraic, probabilistic, switching, and dispersion-aware operators while balancing predictive quality against both structural size and continuous degrees of freedom.
+Standard stacking methods fit opaque dense models across every available base predictor, often overfitting small fitting splits or wasting inference budget on redundant models. **OKAPI** evolves compact, interpretable fusion trees directly over base model probability predictions. It combines algebraic, probabilistic, switching, and dispersion operators while balancing predictive quality against both structural size and continuous degrees of freedom.
 
 </div>
 
 ## Why Evolve Fusion Trees?
 
-When combining predictions $\mathbf{p}_1, \dots, \mathbf{p}_M$ from an ensemble of classifiers, different failure modes call for fundamentally different rules: independent calibrated committees benefit from logit summation, miscalibrated detectors require per-model weights, correlated error blocs benefit from dispersion dampening, and conjunctive or disjunctive sensors need hard gates or switches.
+When combining predictions $\mathbf{p}_1, \dots, \mathbf{p}_M$ from an ensemble of classifiers, different failure modes call for fundamentally different rules: independent calibrated committees benefit from logit summation, miscalibrated detectors require weighted logits, correlated error blocs benefit from dispersion dampening, and conjunctive or disjunctive sensors need hard gates or switches.
 
-OKAPI addresses these regimes within a single unified search framework:
+OKAPI addresses these regimes within one unified search framework:
 
-- **Interpretable, sparse ensembles** — Trees explicitly show which base models participate and how their predictions interact, typically deploying less than half of the available model pool.
-- **11 specialized fusion operators** — Spanning probability averaging, hard gates and cutoff switches, calibrated logit aggregation, per-class specialist routing, dispersion dampening, and probabilistic XOR.
-- **Heterogeneous island search (`HeterogeneousIslandOkapi`)** — Separates additive/logit, gate/switch, and nonlinear/hybrid palettes onto distinct islands with periodic ring migration so rich operator sets do not dilute search on simpler structures.
-- **DOF-aware Pareto & paired 1-SE selection** — Tracks exact continuous degrees of freedom (`total_complexity = nodes_count + param_count`, zero tunable hyperparameters) and selects parsimonious trees directly on the fitting split without requiring an extra validation split.
-- **O(1) streaming on NumPy & PyTorch** — Single-pass streaming reductions and eager intermediate cache freeing keep peak memory flat as tree width grows.
+- **Interpretable, sparse ensembles:** Trees explicitly show which base models participate and how their predictions interact, typically deploying less than half of the available model pool.
+- **11 specialized fusion operators:** Covers probability averaging, hard gates and cutoff switches, calibrated logit aggregation, class specialist routing, dispersion dampening, and probabilistic XOR.
+- **Heterogeneous island search (`HeterogeneousIslandOkapi`):** Separates additive/logit, gate/switch, and nonlinear/hybrid palettes onto distinct islands with periodic ring migration so rich operator sets do not dilute search on simpler structures.
+- **Pareto & paired 1-SE selection:** Tracks exact continuous degrees of freedom (`total_complexity = nodes_count + param_count`, with zero tunable hyperparameters) and selects compact trees directly on the fitting split without requiring an extra validation split.
+- **O(1) streaming on NumPy & PyTorch:** Streaming reductions and eager intermediate cache freeing keep peak memory flat as tree width grows.
 
 ## Quickstart
 
@@ -30,7 +30,7 @@ cd OKAPI
 uv sync --all-groups --all-extras
 ```
 
-Evolve a multi-island ensemble on fitting-split predictions and select a parsimonious tree with the paired 1-SE rule:
+Evolve an island ensemble on fitting predictions and select a compact tree with the paired 1-SE rule:
 
 ```python
 from okapi import HeterogeneousIslandOkapi
@@ -58,7 +58,7 @@ test_preds = best_tree.do_pred_on_another_tensors(preds_directory="path/to/test_
 
     ---
 
-    Mathematical definitions, continuous degrees of freedom (`param_count`), and O(1) streaming behavior for all 11 built-in operators.
+    Mathematical definitions, continuous degrees of freedom (`param_count`), and O(1) streaming behavior for all 11 operators.
 
     [:octicons-arrow-right-24: Explore operators](concepts/operators.md)
 
@@ -66,7 +66,7 @@ test_preds = best_tree.do_pred_on_another_tensors(preds_directory="path/to/test_
 
     ---
 
-    Tree representation, deterministic bloat caps (`max_depth`, `max_nodes`), exact `structural_key` deduplication, 3-island ring migration, and opt-in elite memetics.
+    Tree representation, deterministic bloat caps (`max_depth`, `max_nodes`), exact `structural_key` deduplication, ring migration across 3 islands, and optional elite memetics.
 
     [:octicons-arrow-right-24: How search works](concepts/evolution-and-islands.md)
 
