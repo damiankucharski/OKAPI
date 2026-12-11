@@ -26,7 +26,7 @@ Under `complexity_mode="nodes"`, all four trees share `nodes_count == 9`. If a 7
 Every operator declares its exact free continuous parameter count via `param_count`, and every `Tree` exposes:
 
 $$
-\text{total\_complexity}(T) = \text{nodes\_count}(T) + \sum_{v \in \operatorname{op\_nodes}(T)} \text{param\_count}(v).
+\text{total_complexity}(T) = \text{nodes_count}(T) + \sum_{v \in \text{op_nodes}(T)} \text{param_count}(v).
 $$
 
 This MDL/DOF measure introduces **zero tunable hyperparameters**. With `complexity_mode="dof"` (default in `HeterogeneousIslandOkapi` and `select_pareto_1se`; optional in `Okapi` for backward compatibility):
@@ -43,7 +43,7 @@ In practice, carving out yet another holdout split solely to choose one tree fro
 3. Scan Pareto candidates from simplest to most complex (`complexity_mode="dof"` or `"nodes"`) and pick the **first** tree $T$ whose paired difference $d_i = \ell_i(T) - \ell_i(T^\star)$ satisfies:
 
 $$
-\bar{d} \le \text{se\_factor} \cdot \frac{\operatorname{sd}(d)}{\sqrt{N}}.
+\bar{d} \le \text{se_factor} \cdot \frac{\operatorname{sd}(d)}{\sqrt{N}}.
 $$
 
 - Setting `se_factor=0.0` recovers the empirical minimum loss tree ($T^\star$).
