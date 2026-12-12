@@ -1,13 +1,27 @@
-# Evolution API
+# Evolution & Selection API
 
-This section documents the evolutionary components of OKAPI.
+Evolutionary operators, Pareto frontier selection, and paired 1-SE model selection.
 
-## Population
-
-Functions for initializing and managing populations of trees.
+## Paired 1-SE Selection
 
 ```python
-from okapi.population import initialize_individuals, choose_n_best, choose_pareto, choose_pareto_then_sorted
+from okapi import select_pareto_1se
+from okapi.selection import row_brier_loss
+```
+
+::: okapi.selection
+    options:
+      show_source: true
+
+## Population & Pareto Survival
+
+```python
+from okapi.population import (
+    choose_n_by_proximity,
+    choose_pareto,
+    choose_pareto_then_proximity,
+    initialize_individuals,
+)
 ```
 
 ::: okapi.population
@@ -15,8 +29,6 @@ from okapi.population import initialize_individuals, choose_n_best, choose_paret
       show_source: true
 
 ## Crossover
-
-Functions for performing crossover between trees.
 
 ```python
 from okapi.crossover import crossover, tournament_selection_indexes
@@ -28,22 +40,24 @@ from okapi.crossover import crossover, tournament_selection_indexes
 
 ## Mutation
 
-Functions for mutating trees.
-
 ```python
-from okapi.mutation import append_new_node_mutation, lose_branch_mutation, new_tree_from_branch_mutation, get_allowed_mutations
+from okapi.mutation import (
+    append_new_node_mutation,
+    get_allowed_mutations,
+    lose_branch_mutation,
+    mutate_parameters,
+    new_tree_from_branch_mutation,
+)
 ```
 
 ::: okapi.mutation
     options:
       show_source: true
 
-## Pareto Optimization
-
-Functions for Pareto optimization and visualization.
+## Pareto Helpers
 
 ```python
-from okapi.pareto import paretoset, minimize, maximize, plot_pareto_frontier
+from okapi.pareto import maximize, minimize, paretoset, plot_pareto_frontier
 ```
 
 ::: okapi.pareto
