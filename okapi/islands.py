@@ -96,6 +96,7 @@ def _seed_island_population(
         op_cls = ops[int(rng.integers(len(ops)))]
         root.add_child(op_cls.create_node(children))
         seeds.append(Tree.create_tree_from_root(root))
+    island._bind_context(seeds)
     island.population += seeds
     island.fitnesses = None
 
@@ -131,6 +132,7 @@ class HeterogeneousIslandOkapi:
         migration_count: int = 1,
         memetic_trials: int = 0,
         complexity_mode: str = "dof",
+        fitness_precision: int | None = None,
         n_seeds_per_island: int = 10,
         max_wide_seed_inputs: int = DEFAULT_MAX_WIDE_SEED_INPUTS,
         max_random_seed_inputs: int = DEFAULT_MAX_RANDOM_SEED_INPUTS,
@@ -160,15 +162,16 @@ class HeterogeneousIslandOkapi:
                 objective_functions=objective_functions,
                 objectives=objectives,
                 allowed_ops=ops,
-                backend=backend if idx == 0 else None,
+                backend=backend,
                 seed=seed + 1009 * idx,
-                postprocessing_function=postprocessing_function if idx == 0 else None,
+                postprocessing_function=postprocessing_function,
                 mutation_strength=mutation_strength,
                 max_depth=max_depth,
                 max_nodes=max_nodes,
                 use_structural_key=True,
                 memetic_trials=memetic_trials,
                 complexity_mode=complexity_mode,
+                fitness_precision=fitness_precision,
                 show_progress=False,
             )
             _seed_island_population(
@@ -190,6 +193,11 @@ class HeterogeneousIslandOkapi:
     def total_evaluations(self) -> int:
         return sum(isl.total_evaluations for isl in self.islands)
 
+    @property
+    def evaluations_per_island(self) -> List[int]:
+        """Return training evaluation counts for each island in order."""
+        return [isl.total_evaluations for isl in self.islands]
+
     def _migrate_ring(self) -> None:
         if len(self.islands) < 2:
             return
@@ -209,16 +217,29 @@ class HeterogeneousIslandOkapi:
             for donor in donors:
                 key = donor.structural_key()
                 if key not in existing_keys:
+                    donor.set_eval_context(target.backend_name, target._postprocessing_fn)
                     target.additional_population.append(donor)
                     existing_keys.add(key)
 
     def train(self, iterations: int, *, max_evaluations: int | None = None) -> None:
-        """Evolve all islands in lockstep with periodic ring migration and optional eval budget."""
+        """Evolve all islands in lockstep with periodic ring migration and a hard eval cap.
+
+        Args:
+            iterations: Maximum number of generations across all islands.
+            max_evaluations: Optional hard limit on cumulative training evaluations across
+                all islands (never exceeded by initialization, evolution, or memetics).
+        """
+        if max_evaluations is not None and max_evaluations <= 0:
+            raise ValueError("max_evaluations must be a positive integer or None")
         for gen in range(1, iterations + 1):
             for isl in self.islands:
-                if max_evaluations is not None and self.total_evaluations >= max_evaluations:
-                    return
-                isl.run_iteration()
+                if max_evaluations is not None:
+                    remaining = max_evaluations - self.total_evaluations
+                    if remaining <= 0:
+                        return
+                    isl.run_iteration(max_total_evals=isl.total_evaluations + remaining)
+                else:
+                    isl.run_iteration()
             if gen % self.migration_interval == 0 and gen < iterations:
                 self._migrate_ring()
 
@@ -261,11 +282,15 @@ class HeterogeneousIslandOkapi:
 
     def select_pareto_tree(self, *, se_factor: float = 1.0, row_loss_fn=None, complexity_mode: str | None = None) -> Tuple[Tree, dict]:
         """Select from the unified multi-island Pareto front using the paired 1-SE rule."""
+        from okapi.globals import evaluation_context
+
         mode = self.complexity_mode if complexity_mode is None else complexity_mode
-        return select_pareto_1se(
-            self.pareto_trees,
-            self.gt_tensor,
-            se_factor=se_factor,
-            row_loss_fn=row_loss_fn,
-            complexity_mode=mode,
-        )
+        first = self.islands[0]
+        with evaluation_context(first.backend_name, first._postprocessing_fn):
+            return select_pareto_1se(
+                self.pareto_trees,
+                self.gt_tensor,
+                se_factor=se_factor,
+                row_loss_fn=row_loss_fn,
+                complexity_mode=mode,
+            )

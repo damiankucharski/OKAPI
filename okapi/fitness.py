@@ -1,92 +1,75 @@
-from functools import partial
-from typing import Literal
+from __future__ import annotations
 
-import torch
+from functools import partial
+from typing import TYPE_CHECKING, Literal
 
 from okapi.globals import BACKEND as B
 from okapi.lib_types import Tensor
 from okapi.tree import Tree
 
+if TYPE_CHECKING:
+    import torch
+
+
+def _require_torch():
+    try:
+        import torch
+    except ImportError as exc:
+        raise ImportError(
+            "PyTorch and torchmetrics are required for this fitness metric. Install optional dependencies with `pip install okapi[torch]`."
+        ) from exc
+    return torch
+
 
 def _infer_num_classes(gt: torch.Tensor, task: str) -> int:
-    """
-    Infer the number of classes from the ground truth tensor based on the task.
+    """Infer the number of classes from the ground truth tensor based on the task.
 
     Args:
-        gt: Ground truth tensor
-        task: Classification task type ('binary', 'multiclass', or 'multilabel')
+        gt: Ground truth tensor.
+        task: Classification task type ('binary', 'multiclass', or 'multilabel').
 
     Returns:
-        The inferred number of classes
+        The inferred number of classes.
     """
     if task == "binary":
         return 1
     elif task == "multiclass":
-        # For multiclass, the number of classes is the maximum value + 1
-        # (assuming class labels start from 0)
         return int(gt.max().item() + 1)
     elif task == "multilabel":
-        # For multilabel, the number of classes is the number of columns
         if gt.dim() > 1:
             return gt.shape[1]
-        else:
-            return 1
+        return 1
     else:
         raise ValueError(f"Unknown task type: {task}")
 
 
-def average_precision_fitness(
-    tree_or_prediction: Tree | Tensor, gt: Tensor, task: Literal["binary", "multiclass", "multilabel"] = "binary"
-) -> float:
-    """
-    Calculate the Average Precision (AP) score as a fitness measure using torchmetrics.
-
-    Average Precision summarizes a precision-recall curve as the weighted mean of precisions
-    achieved at each threshold, with the increase in recall from the previous threshold used
-    as the weight. This implementation supports binary, multiclass, and multilabel classification.
+def average_precision_fitness(tree_or_prediction: Tree | Tensor, gt: Tensor, task: Literal["binary", "multiclass", "multilabel"] = "binary") -> float:
+    """Calculate the Average Precision (AP) score as a fitness measure using torchmetrics.
 
     Args:
-        tree_or_prediction: Either a Tree object (for backward compatibility) or a prediction
-                           tensor directly (for memory-efficient usage with tree.predict())
-        gt: Ground truth tensor containing labels
-        task: Classification task type:
-            - 'binary': Binary classification (default)
-            - 'multiclass': Multiclass classification
-            - 'multilabel': Multilabel classification
+        tree_or_prediction: Either a Tree object or a prediction tensor directly.
+        gt: Ground truth tensor containing labels.
+        task: Classification task type ('binary', 'multiclass', or 'multilabel').
 
     Returns:
-        Average Precision score as a float between 0 and 1 (higher is better)
+        Average Precision score as a float between 0 and 1 (higher is better).
     """
+    torch = _require_torch()
     from torchmetrics.classification import AveragePrecision
 
     with torch.no_grad():
-        # Handle both Tree objects and direct tensors
-        if isinstance(tree_or_prediction, Tree):
-            # predict() wraps evaluation in no_grad and toggles eager-free, so
-            # GPU peak memory is bounded during large GP populations.
-            evaluation = tree_or_prediction.predict()
-        else:
-            evaluation = tree_or_prediction
+        evaluation = tree_or_prediction.predict() if isinstance(tree_or_prediction, Tree) else tree_or_prediction
+        pred = evaluation if isinstance(evaluation, torch.Tensor) else torch.tensor(B.to_numpy(evaluation))
+        gt_t = gt if isinstance(gt, torch.Tensor) else torch.tensor(B.to_numpy(gt))
 
-        # Convert to torch.Tensor for torchmetrics compatibility
-        if not isinstance(evaluation, torch.Tensor):
-            pred = torch.tensor(B.to_numpy(evaluation))
-        else:
-            pred = evaluation
+        num_classes = _infer_num_classes(gt_t, task)
+        gt_t = gt_t.squeeze().int()
 
-        if not isinstance(gt, torch.Tensor):
-            gt = torch.tensor(B.to_numpy(gt))
-
-        # Infer number of classes from ground truth
-        num_classes = _infer_num_classes(gt, task)
-        gt = gt.squeeze().int()
-
-        # Create metric with appropriate parameters based on task
         if task == "multiclass":
             metric = AveragePrecision(task=task, num_classes=num_classes)
         elif task == "multilabel":
             metric = AveragePrecision(task=task, num_labels=num_classes)
-        else:  # binary
+        else:
             if pred.dim() > 1:
                 if pred.shape[1] == 2:
                     pred = pred[:, 1]
@@ -94,123 +77,71 @@ def average_precision_fitness(
                     pred = pred.squeeze()
             metric = AveragePrecision(task=task)
 
-        # Calculate and return the score
-        return metric(pred, gt).item()
+        return metric(pred, gt_t).item()
 
 
-def roc_auc_score_fitness(
-    tree_or_prediction: Tree | Tensor, gt: Tensor, task: Literal["binary", "multiclass", "multilabel"] = "binary"
-) -> float:
-    """
-    Calculate the Area Under the ROC Curve (AUC-ROC) score as a fitness measure using torchmetrics.
-
-    The AUC-ROC score represents the probability that a randomly chosen positive instance
-    is ranked higher than a randomly chosen negative instance. This implementation supports
-    binary, multiclass, and multilabel classification.
+def roc_auc_score_fitness(tree_or_prediction: Tree | Tensor, gt: Tensor, task: Literal["binary", "multiclass", "multilabel"] = "binary") -> float:
+    """Calculate the Area Under the ROC Curve (AUC-ROC) score using torchmetrics.
 
     Args:
-        tree_or_prediction: Either a Tree object (for backward compatibility) or a prediction
-                           tensor directly (for memory-efficient usage with tree.predict())
-        gt: Ground truth tensor containing labels
-        task: Classification task type:
-            - 'binary': Binary classification (default)
-            - 'multiclass': Multiclass classification
-            - 'multilabel': Multilabel classification
+        tree_or_prediction: Either a Tree object or a prediction tensor directly.
+        gt: Ground truth tensor containing labels.
+        task: Classification task type ('binary', 'multiclass', or 'multilabel').
 
     Returns:
-        ROC AUC score as a float between 0 and 1 (higher is better)
+        ROC AUC score as a float between 0 and 1 (higher is better).
     """
+    torch = _require_torch()
     from torchmetrics.classification import AUROC
 
     with torch.no_grad():
-        # Handle both Tree objects and direct tensors
-        if isinstance(tree_or_prediction, Tree):
-            # predict() wraps evaluation in no_grad and toggles eager-free, so
-            # GPU peak memory is bounded during large GP populations.
-            evaluation = tree_or_prediction.predict()
-        else:
-            evaluation = tree_or_prediction
+        evaluation = tree_or_prediction.predict() if isinstance(tree_or_prediction, Tree) else tree_or_prediction
+        pred = evaluation if isinstance(evaluation, torch.Tensor) else torch.tensor(B.to_numpy(evaluation))
+        gt_t = gt if isinstance(gt, torch.Tensor) else torch.tensor(B.to_numpy(gt))
 
-        # Convert to torch.Tensor for torchmetrics compatibility
-        if not isinstance(evaluation, torch.Tensor):
-            pred = torch.tensor(B.to_numpy(evaluation))
-        else:
-            pred = evaluation
+        num_classes = _infer_num_classes(gt_t, task)
+        gt_t = gt_t.squeeze().int()
 
-        if not isinstance(gt, torch.Tensor):
-            gt = torch.tensor(B.to_numpy(gt))
-
-        # Infer number of classes from ground truth
-        num_classes = _infer_num_classes(gt, task)
-        gt = gt.squeeze().int()
-
-        # Create metric with appropriate parameters based on task
         if task == "multiclass":
             metric = AUROC(task=task, num_classes=num_classes)
         elif task == "multilabel":
             metric = AUROC(task=task, num_labels=num_classes)
-        else:  # binary
+        else:
             metric = AUROC(task=task)
 
-        # Calculate and return the score
-        return metric(pred, gt).item()
+        return metric(pred, gt_t).item()
 
 
-def accuracy_fitness(
-    tree_or_prediction: Tree | Tensor, gt: Tensor, task: Literal["binary", "multiclass", "multilabel"] = "binary"
-) -> float:
-    """
-    Calculate the Accuracy score as a fitness measure using torchmetrics.
-
-    Accuracy is the proportion of correct predictions among the total number of cases processed.
-    This implementation supports binary, multiclass, and multilabel classification.
+def accuracy_fitness(tree_or_prediction: Tree | Tensor, gt: Tensor, task: Literal["binary", "multiclass", "multilabel"] = "binary") -> float:
+    """Calculate the Accuracy score as a fitness measure using torchmetrics.
 
     Args:
-        tree_or_prediction: Either a Tree object (for backward compatibility) or a prediction
-                           tensor directly (for memory-efficient usage with tree.predict())
-        gt: Ground truth tensor containing labels
-        task: Classification task type:
-            - 'binary': Binary classification (default)
-            - 'multiclass': Multiclass classification
-            - 'multilabel': Multilabel classification
+        tree_or_prediction: Either a Tree object or a prediction tensor directly.
+        gt: Ground truth tensor containing labels.
+        task: Classification task type ('binary', 'multiclass', or 'multilabel').
 
     Returns:
-        Accuracy score as a float between 0 and 1 (higher is better)
+        Accuracy score as a float between 0 and 1 (higher is better).
     """
+    torch = _require_torch()
     from torchmetrics.classification import Accuracy
 
     with torch.no_grad():
-        # Handle both Tree objects and direct tensors
-        if isinstance(tree_or_prediction, Tree):
-            # predict() wraps evaluation in no_grad and toggles eager-free, so
-            # GPU peak memory is bounded during large GP populations.
-            evaluation = tree_or_prediction.predict()
-        else:
-            evaluation = tree_or_prediction
+        evaluation = tree_or_prediction.predict() if isinstance(tree_or_prediction, Tree) else tree_or_prediction
+        pred = evaluation if isinstance(evaluation, torch.Tensor) else torch.tensor(B.to_numpy(evaluation))
+        gt_t = gt if isinstance(gt, torch.Tensor) else torch.tensor(B.to_numpy(gt))
 
-        # Convert to torch.Tensor for torchmetrics compatibility
-        if not isinstance(evaluation, torch.Tensor):
-            pred = torch.tensor(B.to_numpy(evaluation))
-        else:
-            pred = evaluation
+        num_classes = _infer_num_classes(gt_t, task)
+        gt_t = gt_t.squeeze().int()
 
-        if not isinstance(gt, torch.Tensor):
-            gt = torch.tensor(B.to_numpy(gt))
-
-        # Infer number of classes from ground truth
-        num_classes = _infer_num_classes(gt, task)
-        gt = gt.squeeze().int()
-
-        # Create metric with appropriate parameters based on task
         if task == "multiclass":
             metric = Accuracy(task=task, num_classes=num_classes)
         elif task == "multilabel":
             metric = Accuracy(task=task, num_labels=num_classes)
-        else:  # binary
+        else:
             metric = Accuracy(task=task)
 
-        # Calculate and return the score
-        return metric(pred, gt).item()
+        return metric(pred, gt_t).item()
 
 
 # Convenience partial functions for different classification tasks
