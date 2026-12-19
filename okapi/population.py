@@ -9,7 +9,7 @@ from okapi.pareto import minimize, paretoset, sort_by_optimal_point_proximity
 from okapi.tree import Tree
 
 
-def initialize_individuals(tensors_dict: Dict[str, Tensor], n: int, exclude_ids=tuple()) -> List[Tree]:
+def initialize_individuals(tensors_dict: Dict[str, Tensor], n: int, exclude_ids: Sequence[str | int] = tuple()) -> List[Tree]:
     """
     Initialize a population of individuals (trees) from a dictionary of tensors.
 
@@ -75,9 +75,9 @@ def choose_pareto(
     fitnesses: np.ndarray,
     n: int,
     objectives: Sequence[Callable[[float, float], bool]],
-    minimize_node_count=True,
+    minimize_node_count: bool = True,
     complexity_mode: str = "nodes",
-):
+) -> Tuple[List[Tree], np.ndarray]:
     """
     Select up to n trees based on Pareto optimality.
     Optimizes for:

@@ -8,11 +8,17 @@ dependencies = [
   "matplotlib>=3.5.0",
   "tqdm>=4.66.0",
 ]
-description = "Add your description here"
+description = "Evolutionary ensemble model fusion through genetic programming, heterogeneous islands, and complexity aware Pareto selection."
 name = "okapi"
 readme = "README.md"
 requires-python = ">=3.10"
-version = "0.1.0"
+version = "2.1.0"
+
+[project.optional-dependencies]
+torch = [
+  "torch>=2.5.1",
+  "torchmetrics>=1.7.1",
+]
 
 [tool.setuptools.packages.find]
 include = ["okapi*"] # Only include the okapi package
