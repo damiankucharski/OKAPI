@@ -13,18 +13,28 @@
 === "uv (recommended)"
 
     ```bash
-    git clone https://github.com/damiankucharski/OKAPI.git
+    git clone -b dev https://github.com/damiankucharski/OKAPI.git
     cd OKAPI
     uv sync --all-groups --all-extras
     ```
 
-=== "pip"
+=== "pip (NumPy core)"
 
     ```bash
-    git clone https://github.com/damiankucharski/OKAPI.git
+    git clone -b dev https://github.com/damiankucharski/OKAPI.git
     cd OKAPI
     pip install -e .
     ```
+
+=== "pip (with PyTorch and torchmetrics)"
+
+    ```bash
+    git clone -b dev https://github.com/damiankucharski/OKAPI.git
+    cd OKAPI
+    pip install -e ".[torch]"
+    ```
+
+Use the `dev` branch (or tag `v2.1.0` once released) to obtain OKAPI 2.1. The core package runs on NumPy alone; install the `torch` extra when you need the PyTorch backend or `torchmetrics` based metrics such as Average Precision.
 
 ## Input Data Format
 
@@ -113,22 +123,27 @@ test_preds = best_tree.do_pred_on_another_tensors(preds_directory=test_dir)
 ```python
 best_tree.save_tree_architecture("artifacts/best_ensemble.pkl")
 loaded_tree, _ = best_tree.load_tree("artifacts/best_ensemble.pkl", test_dir)
+reloaded_preds = loaded_tree.do_pred_on_another_tensors(preds_directory=test_dir)
 ```
+
+In OKAPI 2.1, `save_tree_architecture` creates missing parent directories automatically (on older revisions, call `Path("artifacts").mkdir(parents=True, exist_ok=True)` beforehand). Built in postprocessors such as `scale_vector_to_sum_1` are stored by name; for custom Python callables, pass `postprocessing_function=...` when calling `load_tree` or `load_tree_architecture`.
 
 ## Single Population Usage
 
-If you want a single homogeneous population with a custom operator subset, use `Okapi` directly:
+If you want a single homogeneous population with a custom operator subset, use `Okapi` directly. Match `population_size` to at least the number of input files when initializing singletons (the six files created above use `population_size=6`):
 
 ```python
 from okapi import Okapi
 from okapi.operators import LOGIT_MEAN, MAX, MEAN, MIN, WEIGHTED_LOGIT_MEAN
 
-engine = Okapi(
+single_engine = Okapi(
     preds_source=fit_dir,
     gt_path="data/fit_gt.npy",
-    population_size=12,
+    population_size=6,
     population_multiplier=2,
     tournament_size=3,
+    objective_functions=(neg_half_brier,),
+    objectives=(maximize,),
     allowed_ops=(MEAN, MIN, MAX, LOGIT_MEAN, WEIGHTED_LOGIT_MEAN),
     max_nodes=25,
     use_structural_key=True,
@@ -136,6 +151,6 @@ engine = Okapi(
     backend="numpy",
     seed=0,
 )
-engine.train(iterations=40)
-best_tree, diag = engine.select_pareto_tree(se_factor=1.0)
+single_engine.train(iterations=40)
+single_best, single_diag = single_engine.select_pareto_tree(se_factor=1.0)
 ```

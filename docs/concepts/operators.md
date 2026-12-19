@@ -80,7 +80,7 @@ $$
 m = T \cdot \frac{1}{K}\sum_{i=1}^{K} z_i + s \cdot \mathbf{1}_{C=1}.
 $$
 
-Setting $T = K$ recovers exact Bayes optimal log odds summation for $K$ conditionally independent calibrated detectors.
+Setting $T = K$ recovers exact Bayes optimal log odds summation for $K$ conditionally independent calibrated detectors. Note that `param_count` reports `2` (`temperature` and `shift`) as an upper bound across tasks, while `shift` is applied only in the binary (`C = 1`) branch and ignored in multiclass (`C > 1`) mode. More broadly, `total_complexity` is a simple parameter count proxy rather than an exact effective degrees of freedom measure under regularization or shared inputs.
 
 ### `WEIGHTED_LOGIT_MEAN` (`WeightedLogitMeanNode`)
 Learns free nonnegative input weights $w_i \ge 0$ plus an additive binary intercept $b$ (`param_count = K + 1`):

@@ -47,7 +47,12 @@ $$
 $$
 
 - Setting `se_factor=0.0` recovers the empirical minimum loss tree ($T^\star$).
-- Setting `se_factor=1.0` (the default paired 1-SE rule) typically shrinks selected trees by **30 to 35%** in nodes and **~40%** in continuous parameters while preserving test generalization.
+- Setting `se_factor=1.0` (the default paired 1-SE rule) acts as a parsimony heuristic. In exploratory FusionBench ablations it reduced selected tree size by roughly 30 to 35% in nodes and 40% in continuous parameters, though exact reductions depend on the scenario, pool width, and sample size rather than forming a universal guarantee.
+
+!!! warning "Interpretation limits"
+    - **In sample reuse:** `select_pareto_1se` reuses the existing fitting labels after adaptive evolutionary search. The paired SE should therefore be interpreted as a parsimony heuristic rather than an unbiased out of sample confidence interval.
+    - **Correlated rows:** The formula above divides by $\sqrt{N}$, assuming independent fitting samples. When observations are grouped (for example pixels or patches drawn from shared scenes), the independent unit is smaller than $N$, so row level SE underestimates uncertainty.
+    - **Training objective vs. selection loss:** The evolutionary search optimizes `objective_functions` (for example normalized Brier fitness or AP), whereas `select_pareto_1se` scores candidates with `row_loss_fn` (Brier loss by default). Always state both objectives explicitly when reporting comparisons.
 
 ```python
 best_tree, diag = engine.select_pareto_tree(se_factor=1.0)
