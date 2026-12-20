@@ -29,6 +29,7 @@ from okapi.operators import (
 )
 from okapi.pareto import maximize
 from okapi.population import choose_pareto
+from okapi.selection import row_brier_loss
 from okapi.tree import Tree
 
 
@@ -480,7 +481,6 @@ def test_o1_custom_postprocessor_override_and_legacy_pickle(tmp_path):
 def test_o2_zero_mass_min_and_nonfinite_rejection(tmp_path):
     """O2: Disjoint one-hot MIN yields finite uniform probabilities matching reported Brier."""
     from okapi.operators import MIN
-    from okapi.selection import row_brier_loss
 
     fit_dir = tmp_path / "disjoint"
     fit_dir.mkdir()
@@ -591,6 +591,49 @@ def test_o4_hard_evaluation_budget(tmp_path):
         best, diag = eng.select_pareto_tree()
         assert best.nodes_count >= 1
         assert np.isfinite(diag["chosen_mean_loss"])
+
+
+def test_resume_scores_pending_seeds_before_parent_selection(tmp_path):
+    models = tmp_path / "models"
+    models.mkdir()
+    y = np.array([0, 1])
+    np.save(tmp_path / "y.npy", y)
+    for i, p in enumerate(([0.2, 0.6], [0.4, 0.8])):
+        np.save(models / f"m{i}.npy", np.array(p)[:, None])
+    engine = HeterogeneousIslandOkapi(
+        models, tmp_path / "y.npy", palettes=((MEAN,),), objective_functions=(_brier_obj,), backend="numpy", postprocessing_function=None
+    )
+    island = engine.islands[0]
+    original = list(island.population)
+    # With two providers, many of the shallow mean seeds coincide.
+    assert len({tree.structural_key() for tree in original}) < len(original)
+    for cap in (1, 2, len(original)):
+        engine.train(1, max_evaluations=cap)
+        assert engine.total_evaluations == cap
+        assert island.population == original[:cap]
+        assert island.fitnesses is not None
+        np.testing.assert_allclose(island.fitnesses[:, 0], [_brier_obj(t.predict(), y) for t in island.population])
+        assert engine.pareto_trees
+
+    # Enough for one new candidate after deduplication. Retain all scored parents.
+    engine.train(1, max_evaluations=len(original) + 1)
+    assert engine.total_evaluations <= len(original) + 1
+    assert len(island.population) >= island.tournament_size
+    np.testing.assert_allclose(island.fitnesses[:, 0], [_brier_obj(t.predict(), y) for t in island.population])
+    engine.train(2, max_evaluations=100)
+    assert len(original) < engine.total_evaluations <= 100
+    assert np.isfinite(engine.select_pareto_tree()[1]["chosen_mean_loss"])
+
+
+@pytest.mark.parametrize("p", [[-0.1, 1.0], [0.0, 1.1]])
+def test_binary_brier_rejects_out_of_range_scores(p):
+    y = np.array([0, 1])
+    with pytest.raises(ValueError, match="Binary probabilities"):
+        row_brier_loss(np.asarray(p), y)
+    tree = Tree.create_tree_from_root(ValueNode(None, np.asarray(p)[:, None], "invalid"))
+    with pytest.raises(ValueError, match="Binary probabilities"):
+        select_pareto_1se([tree], y)
+    np.testing.assert_array_equal(row_brier_loss(np.array([-1e-14, 1.0 + 1e-14]), y), [0, 0])
 
 
 def test_o5_full_precision_fitness_preserves_better_candidate(tmp_path):

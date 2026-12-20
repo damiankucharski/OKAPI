@@ -33,7 +33,8 @@ def row_brier_loss(prediction, gt) -> np.ndarray:
     """Return per-sample Brier loss vector ``[N]`` for binary ``[N, 1]`` or multiclass ``[N, C]``.
 
     Raises:
-        ValueError: If predictions are nonfinite, shapes disagree, or labels are out of range.
+        ValueError: If predictions are nonfinite, binary probabilities are outside
+            [0, 1], shapes disagree, or labels are out of range.
     """
     p = np.asarray(B.to_numpy(prediction), dtype=np.float64)
     if not np.all(np.isfinite(p)):
@@ -42,11 +43,16 @@ def row_brier_loss(prediction, gt) -> np.ndarray:
         p = p[:, None]
     if p.ndim != 2:
         raise ValueError(f"Expected 1D or 2D predictions, got shape {p.shape}")
+    if not p.size:
+        raise ValueError("Predictions must be nonempty")
     n_samples = p.shape[0]
     n_classes = 2 if p.shape[1] == 1 else p.shape[1]
     y = _validate_labels(np.asarray(B.to_numpy(gt)), n_samples, n_classes)
 
     if p.shape[1] == 1:
+        # Allow roundoff at the endpoints, but never reward invalid scores as perfect predictions.
+        if np.any((p < -1e-12) | (p > 1.0 + 1e-12)):
+            raise ValueError("Binary probabilities must lie in [0, 1]")
         pos = np.clip(p[:, 0], 0.0, 1.0)
         return 2.0 * (pos - y) ** 2
 
