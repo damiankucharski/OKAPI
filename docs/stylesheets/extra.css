@@ -1,0 +1,140 @@
+/* OKAPI academic documentation styling (aligned with FusionBench) */
+
+:root {
+  --ok-primary: #145369;
+  --ok-accent: #c2591a;
+  --ok-badge-bg: rgba(20, 83, 105, 0.08);
+  --ok-badge-border: rgba(20, 83, 105, 0.22);
+  --ok-badge-text: #104254;
+  --ok-green-bg: rgba(16, 122, 87, 0.10);
+  --ok-green-border: rgba(16, 122, 87, 0.28);
+  --ok-green-text: #0e6346;
+  --ok-muted-bg: rgba(100, 116, 139, 0.10);
+  --ok-muted-border: rgba(100, 116, 139, 0.24);
+  --ok-muted-text: #475569;
+}
+
+[data-md-color-scheme="slate"] {
+  --ok-badge-bg: rgba(56, 189, 248, 0.12);
+  --ok-badge-border: rgba(56, 189, 248, 0.28);
+  --ok-badge-text: #bae6fd;
+  --ok-green-bg: rgba(52, 211, 153, 0.12);
+  --ok-green-border: rgba(52, 211, 153, 0.28);
+  --ok-green-text: #a7f3d0;
+  --ok-muted-bg: rgba(148, 163, 184, 0.14);
+  --ok-muted-border: rgba(148, 163, 184, 0.26);
+  --ok-muted-text: #cbd5e1;
+}
+
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #145369;
+  --md-primary-fg-color--light: #1e6e8a;
+  --md-primary-fg-color--dark: #0e3b4c;
+  --md-accent-fg-color: #c2591a;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #164e63;
+  --md-accent-fg-color: #ea8c4f;
+}
+
+.md-grid {
+  max-width: 72rem;
+}
+
+.md-typeset {
+  font-size: 0.84rem;
+  line-height: 1.65;
+}
+
+.md-typeset h1 {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-bottom: 0.45rem;
+}
+
+.md-typeset h2 {
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  margin-top: 1.8rem;
+  border-bottom: 1px solid var(--md-default-fg-color--lightest);
+  padding-bottom: 0.25rem;
+}
+
+/* Metadata badges */
+.ok-meta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin: 0.35rem 0 1.25rem 0;
+  align-items: center;
+}
+
+.ok-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  padding: 0.18rem 0.58rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1.4;
+  background: var(--ok-badge-bg);
+  border: 1px solid var(--ok-badge-border);
+  color: var(--ok-badge-text);
+  white-space: nowrap;
+}
+
+.ok-badge--id {
+  font-family: var(--md-code-font-family);
+  font-weight: 600;
+}
+
+.ok-badge--green {
+  background: var(--ok-green-bg);
+  border-color: var(--ok-green-border);
+  color: var(--ok-green-text);
+}
+
+.ok-badge--muted {
+  background: var(--ok-muted-bg);
+  border-color: var(--ok-muted-border);
+  color: var(--ok-muted-text);
+}
+
+.ok-lead {
+  font-size: 0.96rem;
+  color: var(--md-default-fg-color--light);
+  margin-top: 0;
+  margin-bottom: 1.1rem;
+  line-height: 1.55;
+}
+
+.md-typeset table:not([class]) {
+  font-size: 0.78rem;
+}
+
+.md-typeset table:not([class]) th {
+  font-weight: 600;
+}
+
+/* Hero lead on home page */
+.ok-hero {
+  padding: 1.4rem 1.6rem;
+  border-radius: 0.6rem;
+  background: linear-gradient(135deg, rgba(20, 83, 105, 0.08), rgba(194, 89, 26, 0.05));
+  border: 1px solid var(--ok-badge-border);
+  margin-bottom: 1.5rem;
+}
+
+.ok-hero h1 {
+  margin-top: 0;
+}
+
+.ok-hero p:last-child {
+  margin-bottom: 0;
+}
+
+.md-typeset .arithmatex {
+  overflow-x: auto;
+}

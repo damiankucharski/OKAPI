@@ -1,88 +1,88 @@
 # Nodes API
 
-Nodes are the fundamental building blocks of trees in OKAPI. This section documents the different types of nodes available.
+Nodes are the building blocks of OKAPI trees. Every `OperatorNode` defines a fusion operation and exposes its exact continuous degrees of freedom via `param_count`.
 
-## Base Node Class
-
-The `Node` class is the base class for all node types in OKAPI.
-
-```python
-from okapi.node import Node
-```
+## Base Classes
 
 ::: okapi.node.Node
     options:
       show_root_heading: false
       show_source: true
 
-## Value Node
-
-The `ValueNode` class represents a node that holds tensor data (model predictions).
-
-```python
-from okapi.node import ValueNode
-```
-
 ::: okapi.node.ValueNode
     options:
       show_root_heading: false
       show_source: true
-
-## Operator Node
-
-The `OperatorNode` class is the base class for all operation nodes that define how to combine tensor data.
-
-```python
-from okapi.node import OperatorNode
-```
 
 ::: okapi.node.OperatorNode
     options:
       show_root_heading: false
       show_source: true
 
-## Specific Operator Nodes
-
-Various specific operator node implementations are provided:
-
-### Mean Node
+## Probability Averaging Nodes
 
 ::: okapi.node.MeanNode
     options:
       show_root_heading: false
       show_source: true
 
-### Weighted Mean Node
-
 ::: okapi.node.WeightedMeanNode
     options:
       show_root_heading: false
       show_source: true
 
-### Min Node
+## Calibrated Logit Nodes
+
+::: okapi.node.LogitMeanNode
+    options:
+      show_root_heading: false
+      show_source: true
+
+::: okapi.node.WeightedLogitMeanNode
+    options:
+      show_root_heading: false
+      show_source: true
+
+::: okapi.node.ClassWeightedLogitNode
+    options:
+      show_root_heading: false
+      show_source: true
+
+## Dispersion & Non-Monotone Nodes
+
+::: okapi.node.SpreadDampenedMeanNode
+    options:
+      show_root_heading: false
+      show_source: true
+
+::: okapi.node.ProbXorNode
+    options:
+      show_root_heading: false
+      show_source: true
+
+## Hard Gates & Threshold Switches
 
 ::: okapi.node.MinNode
     options:
       show_root_heading: false
       show_source: true
 
-### Max Node
-
 ::: okapi.node.MaxNode
     options:
       show_root_heading: false
       show_source: true
 
-## Utility Functions
-
-::: okapi.node.check_if_both_types_values
+::: okapi.node.ThresholdNode
     options:
+      show_root_heading: false
       show_source: true
 
-::: okapi.node.check_if_both_types_operators
+::: okapi.node.CloseThresholdNode
     options:
+      show_root_heading: false
       show_source: true
 
-::: okapi.node.check_if_both_types_same_node_variant
+::: okapi.node.FarThresholdNode
     options:
+      show_root_heading: false
       show_source: true
