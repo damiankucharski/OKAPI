@@ -43,6 +43,14 @@ def _infer_num_classes(gt: torch.Tensor, task: str) -> int:
         raise ValueError(f"Unknown task type: {task}")
 
 
+def _validate_classification_gt(gt: torch.Tensor) -> None:
+    torch = _require_torch()
+    if not torch.all(torch.isfinite(gt)):
+        raise ValueError("Classification labels must be finite")
+    if gt.is_floating_point() and not torch.all(gt == torch.floor(gt)):
+        raise ValueError("Classification labels must be integer class indices")
+
+
 def average_precision_fitness(tree_or_prediction: Tree | Tensor, gt: Tensor, task: Literal["binary", "multiclass", "multilabel"] = "binary") -> float:
     """Calculate the Average Precision (AP) score as a fitness measure using torchmetrics.
 
@@ -61,6 +69,7 @@ def average_precision_fitness(tree_or_prediction: Tree | Tensor, gt: Tensor, tas
         evaluation = tree_or_prediction.predict() if isinstance(tree_or_prediction, Tree) else tree_or_prediction
         pred = evaluation if isinstance(evaluation, torch.Tensor) else torch.tensor(B.to_numpy(evaluation))
         gt_t = gt if isinstance(gt, torch.Tensor) else torch.tensor(B.to_numpy(gt))
+        _validate_classification_gt(gt_t)
 
         num_classes = _infer_num_classes(gt_t, task)
         gt_t = gt_t.squeeze().int()
@@ -98,6 +107,7 @@ def roc_auc_score_fitness(tree_or_prediction: Tree | Tensor, gt: Tensor, task: L
         evaluation = tree_or_prediction.predict() if isinstance(tree_or_prediction, Tree) else tree_or_prediction
         pred = evaluation if isinstance(evaluation, torch.Tensor) else torch.tensor(B.to_numpy(evaluation))
         gt_t = gt if isinstance(gt, torch.Tensor) else torch.tensor(B.to_numpy(gt))
+        _validate_classification_gt(gt_t)
 
         num_classes = _infer_num_classes(gt_t, task)
         gt_t = gt_t.squeeze().int()
