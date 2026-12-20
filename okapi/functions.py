@@ -21,12 +21,13 @@ def scale_vector_to_sum_1(tensor: Tensor) -> Tensor:
     if tensor.__class__.__module__.startswith("torch"):
         import torch
 
-        n_classes = int(tensor.shape[-1])
-        row_sum = tensor.sum(dim=-1, keepdim=True)
+        t = tensor.to(dtype=torch.float64) if not tensor.is_floating_point() else tensor
+        n_classes = int(t.shape[-1])
+        row_sum = t.sum(dim=-1, keepdim=True)
         safe_sum = torch.where(row_sum == 0, torch.ones_like(row_sum), row_sum)
-        scaled = tensor / safe_sum
-        uniform = torch.full_like(tensor, 1.0 / float(n_classes))
-        is_finite = torch.isfinite(row_sum) & torch.all(torch.isfinite(tensor), dim=-1, keepdim=True)
+        scaled = t / safe_sum
+        uniform = torch.full_like(t, 1.0 / float(n_classes))
+        is_finite = torch.isfinite(row_sum) & torch.all(torch.isfinite(t), dim=-1, keepdim=True)
         return torch.where(is_finite & (row_sum == 0), uniform, scaled)
 
     arr = np.asarray(tensor)

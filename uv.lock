@@ -1491,7 +1491,7 @@ wheels = [
 
 [[package]]
 name = "okapi"
-version = "0.1.0"
+version = "2.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "graphviz" },
@@ -1501,6 +1501,12 @@ dependencies = [
     { name = "pre-commit" },
     { name = "scikit-learn" },
     { name = "tqdm" },
+]
+
+[package.optional-dependencies]
+torch = [
+    { name = "torch" },
+    { name = "torchmetrics" },
 ]
 
 [package.dev-dependencies]
@@ -1534,8 +1540,11 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.20.0" },
     { name = "pre-commit", specifier = ">=4.2.0" },
     { name = "scikit-learn", specifier = ">=1.0.0" },
+    { name = "torch", marker = "extra == 'torch'", specifier = ">=2.5.1" },
+    { name = "torchmetrics", marker = "extra == 'torch'", specifier = ">=1.7.1" },
     { name = "tqdm", specifier = ">=4.66.0" },
 ]
+provides-extras = ["torch"]
 
 [package.metadata.requires-dev]
 benchmark = [
