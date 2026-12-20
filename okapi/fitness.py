@@ -140,6 +140,7 @@ def accuracy_fitness(tree_or_prediction: Tree | Tensor, gt: Tensor, task: Litera
         evaluation = tree_or_prediction.predict() if isinstance(tree_or_prediction, Tree) else tree_or_prediction
         pred = evaluation if isinstance(evaluation, torch.Tensor) else torch.tensor(B.to_numpy(evaluation))
         gt_t = gt if isinstance(gt, torch.Tensor) else torch.tensor(B.to_numpy(gt))
+        _validate_classification_gt(gt_t)
 
         num_classes = _infer_num_classes(gt_t, task)
         gt_t = gt_t.squeeze().int()

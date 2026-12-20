@@ -523,6 +523,11 @@ def test_o2_zero_mass_min_and_nonfinite_rejection(tmp_path):
     assert torch.all(torch.isfinite(t_out))
     np.testing.assert_allclose(t_out.numpy(), np.full((4, 3), 1.0 / 3.0), atol=1e-6)
 
+    t_int_zero = torch.zeros((2, 3), dtype=torch.int64)
+    t_int_out = scale_vector_to_sum_1(t_int_zero)
+    assert t_int_out.is_floating_point()
+    np.testing.assert_allclose(t_int_out.numpy(), np.full((2, 3), 1.0 / 3.0), atol=1e-12)
+
 
 def test_o3_strict_label_and_loss_validation(tmp_path):
     """O3: Mismatched label lengths, out-of-range labels, and bad custom losses fail loudly."""
@@ -767,9 +772,17 @@ def test_2d_column_vector_float_labels_rejected(tmp_path):
             )
 
     pytest.importorskip("torch")
+    from okapi.fitness import accuracy_fitness
+
     with pytest.raises(ValueError, match="integer class indices"):
         average_precision_fitness(
             np.array([[0.1], [0.4], [0.7], [0.9]]),
             np.array([[0.0], [0.5], [1.0], [1.0]]),
+            task="binary",
+        )
+    with pytest.raises(ValueError, match="integer class indices"):
+        accuracy_fitness(
+            np.array([0.1, 0.2, 0.8, 0.9]),
+            np.array([0.0, 0.5, 1.0, 1.0]),
             task="binary",
         )
