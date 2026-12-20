@@ -1,5 +1,7 @@
 import os
 import pickle
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 from loguru import logger
@@ -14,7 +16,7 @@ class Pickle:
     """
 
     @staticmethod
-    def load(path):
+    def load(path: str | Path) -> Any:
         """
         Load a Python object from a pickle file.
 
@@ -35,7 +37,7 @@ class Pickle:
             raise
 
     @staticmethod
-    def save(path, obj):
+    def save(path: str | Path, obj: Any) -> None:
         """
         Save a Python object to a pickle file.
 
@@ -53,7 +55,7 @@ class Pickle:
             raise
 
 
-def first_uniques_mask(arr):
+def first_uniques_mask(arr: Any) -> list[bool]:
     """
     Create a boolean mask that identifies the first occurrence of each unique item in an array.
 
@@ -82,7 +84,7 @@ def first_uniques_mask(arr):
     return mask
 
 
-def mark_paths(list_of_paths) -> tuple[list[str | None], bool]:
+def mark_paths(list_of_paths: Any) -> tuple[list[str | None], bool]:
     """
     Mark each path in the list with its type (directory or file) or None if it doesn't exist.
 

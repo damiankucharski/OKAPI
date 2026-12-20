@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import Callable, Iterable, List, Sequence, Type, Union
+from typing import Any, Callable, Iterable, List, Sequence, Type, Union
 
 import numpy as np
 import numpy.typing as npt
@@ -12,8 +12,18 @@ from okapi.backend.backend import Backend
 from okapi.callback import Callback
 from okapi.crossover import crossover, tournament_selection_indexes
 from okapi.fitness import average_precision_fitness
+from okapi.globals import (
+    _INHERIT_GLOBAL,
+    DEVICE,
+    _passthrough,
+    current_backend_name,
+    evaluation_context,
+    normalize_backend_name,
+)
 from okapi.globals import BACKEND as B
-from okapi.globals import DEVICE, set_postprocessing_function
+from okapi.globals import (
+    postprocessing_function as _global_postprocessor,
+)
 from okapi.lib_types import Tensor
 from okapi.mutation import get_allowed_mutations, mutate_parameters
 from okapi.node import OperatorNode
@@ -21,7 +31,7 @@ from okapi.operators import CLOSE_THRESHOLD, FAR_THRESHOLD, MAX, MEAN, MIN, WEIG
 from okapi.pareto import _get_optimal_point_based_on_list_of_objective_functions, maximize
 from okapi.population import choose_pareto, choose_pareto_then_proximity, initialize_individuals
 from okapi.tree import Tree
-from okapi.utils import first_uniques_mask, mark_paths
+from okapi.utils import mark_paths
 
 
 class Okapi:
@@ -64,48 +74,61 @@ class Okapi:
         callbacks: Iterable[Callback] = tuple(),
         backend: Union[str, None] = None,
         seed: int = 0,
-        postprocessing_function=None,
+        postprocessing_function: Any = _INHERIT_GLOBAL,
         mutation_strength: float = 0.1,
         max_depth: int | None = None,
         max_nodes: int | None = None,
         use_structural_key: bool = False,
         memetic_trials: int = 0,
         complexity_mode: str = "nodes",
+        fitness_precision: int | None = None,
         show_progress: bool = True,
     ):
-        """
-        Initialize the Okapi evolutionary algorithm.
+        """Initialize the Okapi evolutionary algorithm.
 
         Args:
-            preds_source: Source of model predictions, can be a path to directory or iterable of paths
-            gt_path: Path to ground truth data, can be a single path or iterable of paths. Should match preds_source by order
-            population_size: Size of the population to evolve
-            population_multiplier: Factor determining how many additional trees to generate
-            tournament_size: Number of trees to consider in tournament selection
-            minimize_node_count: Whether the pareto frontier models should also consider node count.
-            objective_functions: Functions that calculate the fitnesses that are to be optimized
-            objectives: Functions that copare two fitnesses and return True if first is better than second. Usually maximize or minimize
-            allowed_ops: Sequence of operator node types that can be used in trees
-            callbacks: Iterable of callback objects for monitoring/modifying evolution
-            backend: Optional backend implementation for tensor operations
-            seed: Random seed for reproducibility
-            postprocessing_function: Function applied after each Op Node.
-            Most of the operations may break some data characteristics, for example vector summing to one. This can be used to fix that.
-            mutation_strength: Controls magnitude of parameter mutations (default 0.1).
-            Higher values cause larger parameter changes during evolution.
-            max_depth: Optional hard cap on tree depth (levels; root = 1, a value->op->value
-            fusion = 3). ``None`` (default) imposes no limit and reproduces the historical
-            behaviour exactly. When set, variation never produces an individual deeper than this.
-            max_nodes: Optional hard cap on total node count. ``None`` (default) imposes no limit.
-            Both caps are enforced at generation time (mutation + crossover), not merely at
-            selection, so they also bound evaluation cost - see ``_within_caps``.
+            preds_source: Path to prediction directory or iterable of prediction paths.
+            gt_path: Path to ground truth data or iterable matching ``preds_source``.
+            population_size: Size of the population to evolve.
+            population_multiplier: Multiplier determining offspring generated per iteration.
+            tournament_size: Number of trees considered in tournament selection.
+            minimize_node_count: Whether Pareto survival minimizes tree complexity.
+            objective_functions: Callables computing fitness scalars to optimize.
+            objectives: Comparison callables (usually ``maximize`` or ``minimize``).
+            allowed_ops: Sequence of operator node classes allowed in evolution.
+            callbacks: Iterable of callback objects for monitoring evolution.
+            backend: Optional backend name ('numpy', 'torch', or 'pytorch').
+            seed: Random seed for reproducibility.
+            postprocessing_function: Optional callable applied after each OperatorNode
+                (scoped to this engine and its trees without mutating globals). Passing
+                ``None`` explicitly binds identity passthrough and ignores any global
+                postprocessor; omitting it snapshots the current global postprocessor.
+            mutation_strength: Magnitude of parameter mutations (default 0.1).
+            max_depth: Optional hard cap on tree depth (levels; root = 1).
+            max_nodes: Optional hard cap on total node count.
+            use_structural_key: Use exact parameter-preserving deduplication.
+            memetic_trials: Optional budgeted local parameter probes per iteration.
+            complexity_mode: Complexity proxy ('nodes' or 'dof').
+            fitness_precision: Optional decimal rounding for fitness values during
+                selection (``None`` keeps full float64 precision).
+            show_progress: Whether to display a tqdm progress bar during ``train()``.
         """
         if backend is not None:
-            Backend.set_backend(backend)
+            self.backend_name = normalize_backend_name(backend)
+            Backend.set_backend(self.backend_name)
+        else:
+            self.backend_name = current_backend_name()
         if seed is not None:
             np.random.seed(seed)
-        if postprocessing_function:
-            set_postprocessing_function(postprocessing_function)
+        # Snapshot the postprocessor at construction time without mutating global state
+        # permanently, so other engines and their fitted trees stay isolated (O1).
+        # Explicit ``None`` binds identity passthrough rather than inheriting a stale global.
+        if postprocessing_function is _INHERIT_GLOBAL:
+            self._postprocessing_fn: Callable = _global_postprocessor._postprocessing_function
+        elif postprocessing_function is None:
+            self._postprocessing_fn = _passthrough
+        else:
+            self._postprocessing_fn = postprocessing_function
 
         self.population_size = population_size
         self.population_multiplier = population_multiplier
@@ -117,9 +140,12 @@ class Okapi:
         self.max_nodes = max_nodes
         if complexity_mode not in ("nodes", "dof"):
             raise ValueError(f"Unknown complexity_mode: {complexity_mode!r} (expected 'nodes' or 'dof')")
+        if fitness_precision is not None and (isinstance(fitness_precision, bool) or fitness_precision < 0):
+            raise ValueError("fitness_precision must be a nonnegative integer or None")
         self.use_structural_key = bool(use_structural_key)
         self.memetic_trials = max(0, int(memetic_trials))
         self.complexity_mode = complexity_mode
+        self.fitness_precision = fitness_precision
         self.show_progress = bool(show_progress)
         self.total_evaluations = 0
 
@@ -131,14 +157,16 @@ class Okapi:
         self.callbacks = callbacks
         self.allowed_ops = allowed_ops
 
-        self.train_tensors, self.gt_tensor = self._build_train_tensors(preds_source, gt_path)
-        self.ids, self.models = list(self.train_tensors.keys()), list(self.train_tensors.values())
-        self._validate_input()
+        with evaluation_context(self.backend_name, self._postprocessing_fn):
+            self.train_tensors, self.gt_tensor = self._build_train_tensors(preds_source, gt_path)
+            self.ids, self.models = list(self.train_tensors.keys()), list(self.train_tensors.values())
+            self._validate_input()
 
-        # state
-        self.should_stop = False
+            # state
+            self.should_stop = False
 
-        self.population = self._initialize_population()
+            self.population = self._initialize_population()
+        self._pending_initial: List[Tree] = []
         self.additional_population: List[Tree] = []  # for potential callbacks
         self.fitnesses: None | npt.NDArray[np.float64] = None
 
@@ -152,67 +180,102 @@ class Okapi:
         for callback in self.callbacks:
             getattr(callback, hook_name)(self)
 
-    def _initialize_population(self):
-        """
-        Initialize the population of trees.
+    def _format_fitness(self, values: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+        """Keep full precision by default; round only when ``fitness_precision`` is set."""
+        if self.fitness_precision is None:
+            return np.asarray(values, dtype=np.float64)
+        return np.asarray(values, dtype=np.float64).round(self.fitness_precision)
 
-        Creates simple trees using available prediction tensors.
+    def _bind_context(self, trees: Sequence[Tree]) -> None:
+        for tree in trees:
+            tree.set_eval_context(self.backend_name, self._postprocessing_fn)
+
+    def _initialize_population(self) -> List[Tree]:
+        """Initialize the population of singleton trees and bind engine eval context.
 
         Returns:
-            List of initialized Tree objects
+            List of initialized Tree objects.
         """
         logger.info(f"Initializing population with size {self.population_size}")
         population = initialize_individuals(self.train_tensors, self.population_size)
+        self._bind_context(population)
         logger.debug(f"Population initialized with {len(population)} individuals")
         return population
 
-    def _calculate_fitnesses(self, trees: None | List[Tree] = None) -> npt.NDArray[np.float64]:
-        """
-        Calculate fitness values for the given trees.
+    def _calculate_fitnesses(
+        self,
+        trees: None | List[Tree] = None,
+        *,
+        max_evals: int | None = None,
+    ) -> npt.NDArray[np.float64]:
+        """Calculate fitness values for up to ``max_evals`` trees.
 
-        Uses memory-efficient prediction extraction via tree.predict() which
-        clears intermediate evaluation caches after each tree is evaluated.
+        Uses memory-efficient prediction extraction via ``tree.predict()`` inside
+        the engine's isolated evaluation context.
 
         Args:
             trees: List of trees to evaluate. If None, uses the current population.
+            max_evals: Optional hard limit on how many trees to evaluate in this call.
 
         Returns:
-            NumPy array of fitness values
+            NumPy array of fitness values with shape ``(n_evaluated, n_objectives)``.
         """
         if trees is None:
             trees = self.population
+        if max_evals is not None:
+            trees = trees[: max(0, max_evals)]
         logger.debug(f"Calculating fitness for {len(trees)} trees")
 
         fitnesses = np.zeros(shape=(len(trees), len(self.objective_functions)))
+        self._bind_context(trees)
 
-        for tree_idx, tree in enumerate(trees):
-            # Get prediction with automatic cache clearing for memory efficiency
-            prediction = tree.predict(clear_cache=True)
-            self.total_evaluations += 1
-
-            # Evaluate all objective functions on this prediction
-            for obj_idx, objective_function in enumerate(self.objective_functions):
-                fitnesses[tree_idx, obj_idx] = objective_function(prediction, self.gt_tensor)
+        with evaluation_context(self.backend_name, self._postprocessing_fn):
+            for tree_idx, tree in enumerate(trees):
+                prediction = tree.predict(clear_cache=True)
+                self.total_evaluations += 1
+                for obj_idx, objective_function in enumerate(self.objective_functions):
+                    fitnesses[tree_idx, obj_idx] = objective_function(prediction, self.gt_tensor)
 
         return fitnesses
 
-    def run_iteration(self):
-        """
-        Run a single iteration of the evolutionary algorithm.
+    def _remaining_budget(self, max_total_evals: int | None) -> int | None:
+        if max_total_evals is None:
+            return None
+        return max(0, max_total_evals - self.total_evaluations)
 
-        This method:
-        1. Calculates fitness values for the current population
-        2. Performs tournament selection and crossover to create new trees
-        3. Applies mutations to some of the new trees
-        4. Removes duplicate trees from the population
+    def _score_initial_population(self, remaining: int | None) -> None:
+        """Only expose scored trees to Pareto selection. Keep the rest for a later train call."""
+        pending = self.population if self.fitnesses is None else self._pending_initial
+        batch = pending[:remaining]
+        scores = self._format_fitness(self._calculate_fitnesses(batch))
+        self._pending_initial = pending[len(batch) :]
+        if self.fitnesses is None:
+            self.population = batch
+            self.fitnesses = scores
+        else:
+            self.population.extend(batch)
+            self.fitnesses = np.vstack([self.fitnesses, scores])
+
+    def run_iteration(self, *, max_total_evals: int | None = None) -> None:
+        """Run a single iteration of the evolutionary algorithm.
+
+        Respects ``max_total_evals`` as a hard cap on ``self.total_evaluations``
+        across initialization, candidate scoring, and elite memetic probes.
+
+        Args:
+            max_total_evals: Optional hard cap on cumulative evaluations for this engine.
         """
         logger.info("Starting evolution iteration")
-        if self.fitnesses is None:
-            self.fitnesses = self._calculate_fitnesses(self.population).round(
-                3
-            )  # this generally unnecessarily happens again > probably not with the if
+        rem = self._remaining_budget(max_total_evals)
+        if rem == 0:
+            return
+        if self.fitnesses is None or self._pending_initial:
+            self._score_initial_population(rem)
+            if self._remaining_budget(max_total_evals) == 0:
+                return
 
         logger.debug("Performing tournament selection and crossover")
+        assert self.fitnesses is not None
         assert self.fitnesses.shape[0] == len(self.population)
         crossover_count = self._perform_crossovers(self.fitnesses)
         assert self.fitnesses.shape[0] == len(self.population)
@@ -224,39 +287,48 @@ class Okapi:
         logger.info(f"Applied {mutation_count} mutations")
 
         joined_population = self.population + self.additional_population
-        if self.use_structural_key:
-            seen = set()
-            deduped = []
-            for tree in joined_population:
-                key = tree.structural_key()
-                if key not in seen:
-                    seen.add(key)
-                    deduped.append(tree)
-            self.population = deduped
-            removed = len(joined_population) - len(deduped)
+        self._bind_context(joined_population)
+        seen: set[tuple | str] = set()
+        unique_indices = []
+        for i, tree in enumerate(joined_population):
+            key = tree.structural_key() if self.use_structural_key else repr(tree)
+            if key not in seen:
+                seen.add(key)
+                unique_indices.append(i)
+        candidate_population = [joined_population[i] for i in unique_indices]
+        removed = len(joined_population) - len(candidate_population)
+
+        rem = self._remaining_budget(max_total_evals)
+        if rem is not None and rem < len(candidate_population):
+            # Deduplication keeps the first occurrence, with parents before children.
+            # Seed trees can be duplicates too, so count the parents that actually survived.
+            kept = [i for i in unique_indices if i < len(self.population)]
+            eval_batch = candidate_population[len(kept) : len(kept) + rem]
+            new_fits = self._format_fitness(self._calculate_fitnesses(eval_batch))
+            self.population = candidate_population[: len(kept)] + eval_batch
+            self.fitnesses = np.vstack([self.fitnesses[kept], new_fits])
         else:
-            joined_arr = np.array(joined_population)
-            codes = np.array([tree.__repr__() for tree in joined_arr])
-            mask = first_uniques_mask(codes)
-            self.population = list(joined_arr[mask])
-            removed = len(joined_arr) - int(sum(mask))
-        self.fitnesses = self._calculate_fitnesses(self.population).round(3)
+            self.population = candidate_population
+            self.fitnesses = self._format_fitness(self._calculate_fitnesses(self.population))
         assert self.fitnesses.shape[0] == len(self.population)
 
         logger.debug(f"Removed {removed} duplicate trees")
         logger.debug(f"New population size: {len(self.population)}")
 
+        target_size = min(self.population_size, len(self.population))
         self.population, self.fitnesses = choose_pareto_then_proximity(
             self.population,
             self.fitnesses,
             self.objectives,
-            self.population_size,
+            target_size,
             self.minimize_node_count,
             complexity_mode=self.complexity_mode,
         )
 
         if self.memetic_trials > 0:
-            self._polish_pareto_elite()
+            rem = self._remaining_budget(max_total_evals)
+            if rem is None or rem >= 2:
+                self._polish_pareto_elite(max_evals=rem)
 
         assert self.fitnesses.shape[0] == len(self.population)
 
@@ -332,18 +404,25 @@ class Okapi:
         self.additional_population.extend(trees_to_add)
         return mutation_count
 
-    def _polish_tree(self, tree: Tree) -> tuple[Tree, float, bool]:
-        """Run ``self.memetic_trials`` local parameter probes on parameterized nodes of ``tree``."""
+    def _polish_tree(self, tree: Tree, *, max_evals: int | None = None) -> tuple[Tree, float, bool]:
+        """Run up to ``self.memetic_trials`` local parameter probes within ``max_evals``."""
         if tree.param_count == 0:
+            return tree, 0.0, False
+        if max_evals is not None and max_evals < 2:
             return tree, 0.0, False
         primary_fn = self.objective_functions[0]
         better = self.objectives[0]
         best_tree = tree
-        best_score = float(primary_fn(best_tree.predict(clear_cache=True), self.gt_tensor))
+        best_tree.set_eval_context(self.backend_name, self._postprocessing_fn)
+        with evaluation_context(self.backend_name, self._postprocessing_fn):
+            best_score = float(primary_fn(best_tree.predict(clear_cache=True), self.gt_tensor))
         self.total_evaluations += 1
+        evals_used = 1
         improved = False
         scales = (self.mutation_strength, self.mutation_strength * 2.5, self.mutation_strength * 0.5)
         for trial in range(self.memetic_trials):
+            if max_evals is not None and evals_used >= max_evals:
+                break
             cand = best_tree.copy()
             param_ops = [op for op in cand.op_nodes if op.param_count > 0]
             if not param_ops:
@@ -351,15 +430,17 @@ class Okapi:
             target = param_ops[int(np.random.randint(len(param_ops)))]
             if not target.mutate_params(scales[trial % len(scales)]):
                 continue
-            cand_score = float(primary_fn(cand.predict(clear_cache=True), self.gt_tensor))
+            with evaluation_context(self.backend_name, self._postprocessing_fn):
+                cand_score = float(primary_fn(cand.predict(clear_cache=True), self.gt_tensor))
             self.total_evaluations += 1
+            evals_used += 1
             if better(cand_score, best_score):
                 best_score = cand_score
                 best_tree = cand
                 improved = True
         return best_tree, best_score, improved
 
-    def _polish_pareto_elite(self) -> None:
+    def _polish_pareto_elite(self, *, max_evals: int | None = None) -> None:
         """Locally refine one parameterized tree drawn uniformly from the current Pareto front."""
         assert isinstance(self.fitnesses, np.ndarray)
         pareto_trees, _ = choose_pareto(
@@ -374,7 +455,8 @@ class Okapi:
         if not parametric:
             return
         target = parametric[int(np.random.randint(len(parametric)))]
-        polished, best_score, improved = self._polish_tree(target)
+        before_evals = self.total_evaluations
+        polished, best_score, improved = self._polish_tree(target, max_evals=max_evals)
         if not improved:
             return
         if self.use_structural_key:
@@ -382,9 +464,12 @@ class Okapi:
             if any(t.structural_key() == key for t in self.population):
                 return
         if len(self.objective_functions) == 1:
-            fit_row = np.array([[round(best_score, 3)]], dtype=np.float64)
+            fit_row = self._format_fitness(np.array([[best_score]], dtype=np.float64))
         else:
-            fit_row = self._calculate_fitnesses([polished]).round(3)
+            left = None if max_evals is None else max_evals - (self.total_evaluations - before_evals)
+            if left == 0:
+                return
+            fit_row = self._format_fitness(self._calculate_fitnesses([polished], max_evals=1))
         self.population = self.population + [polished]
         self.fitnesses = np.vstack([self.fitnesses, fit_row])
         self.population, self.fitnesses = choose_pareto_then_proximity(
@@ -401,28 +486,35 @@ class Okapi:
         from okapi.selection import select_pareto_1se
 
         mode = self.complexity_mode if complexity_mode is None else complexity_mode
-        return select_pareto_1se(
-            self.pareto_trees,
-            self.gt_tensor,
-            se_factor=se_factor,
-            row_loss_fn=row_loss_fn,
-            complexity_mode=mode,
-        )
+        with evaluation_context(self.backend_name, self._postprocessing_fn):
+            return select_pareto_1se(
+                self.pareto_trees,
+                self.gt_tensor,
+                se_factor=se_factor,
+                row_loss_fn=row_loss_fn,
+                complexity_mode=mode,
+            )
 
-    def train(self, iterations: int):
-        """
-        Run the evolutionary algorithm for a specified number of iterations.
+    def train(self, iterations: int, *, max_evaluations: int | None = None) -> None:
+        """Run the evolutionary algorithm for up to ``iterations`` generations.
 
         Args:
-            iterations: Number of evolution iterations to run
+            iterations: Maximum number of evolution iterations to run.
+            max_evaluations: Optional hard cap on cumulative training evaluations.
+                Raising the cap on a later call finishes any pending initial evaluations
+                before selecting parents.
         """
+        if max_evaluations is not None and max_evaluations <= 0:
+            raise ValueError("max_evaluations must be a positive integer or None")
         logger.info(f"Starting evolution with {iterations} iterations")
         self._call_hook("on_evolution_start")
 
         for i in tqdm.tqdm(range(iterations), disable=not self.show_progress):
+            if max_evaluations is not None and self.total_evaluations >= max_evaluations:
+                break
             logger.info(f"Generation {i + 1}/{iterations}")
             self._call_hook("on_generation_start")  # possibly move to run_iteration instead
-            self.run_iteration()
+            self.run_iteration(max_total_evals=max_evaluations)
             self._call_hook("on_generation_end")
 
             if self.should_stop:
@@ -501,46 +593,69 @@ class Okapi:
         logger.info("Tensors loaded successfully")
         return train_tensors, gt_tensor
 
-    def _validate_input(self, fix_swapped=True):  # no way to change this argument for now TODO
-        """
-        Validate that all input tensors have compatible shapes.
-
-        Checks if all prediction tensors have the same shape and if the ground truth
-        tensor has a compatible shape. Can optionally fix swapped dimensions in the
-        ground truth tensor.
+    def _validate_input(self, fix_swapped: bool = True) -> None:
+        """Validate prediction and ground truth tensor shapes, finiteness, and label ranges.
 
         Args:
-            fix_swapped: If True, attempts to fix swapped dimensions in ground truth tensor
+            fix_swapped: If True, swaps transposed 2D ground truth tensors to match predictions.
 
         Raises:
-            ValueError: If tensor shapes are incompatible and cannot be fixed
+            ValueError: If tensors are empty, nonfinite, misaligned, or contain out-of-range labels.
         """
         logger.info("Validating input tensors")
-        # check if all tensors have the same shape
-        shapes = [B.shape(tensor) for tensor in self.train_tensors.values()]
+        if not self.train_tensors:
+            raise ValueError("No prediction tensors were loaded")
+
+        shapes = []
+        for model_id, tensor in self.train_tensors.items():
+            arr = np.asarray(B.to_numpy(tensor))
+            if not np.all(np.isfinite(arr)):
+                raise ValueError(f"Prediction tensor {model_id!r} contains nonfinite values (NaN or Inf)")
+            shapes.append(B.shape(tensor))
 
         if len(set(shapes)) > 1:
             logger.error(f"Tensors have different shapes: {shapes}")
             raise ValueError(f"Tensors have different shapes: {shapes}")
 
-        logger.debug(f"All prediction tensors have shape: {shapes[0]}")
-        logger.debug(f"Ground truth tensor has shape: {B.shape(self.gt_tensor)}")
+        pred_shape = shapes[0]
+        gt_arr = np.asarray(B.to_numpy(self.gt_tensor))
+        if not np.all(np.isfinite(gt_arr)):
+            raise ValueError("Ground truth tensor contains nonfinite values (NaN or Inf)")
+        gt_shape = B.shape(self.gt_tensor)
 
-        if B.shape(self.gt_tensor) != shapes[0]:
-            gt_shape = B.shape(self.gt_tensor)
-            if len(shapes[0]) > 1 and (len(gt_shape) == 1 or gt_shape[-1] == 1):
-                pass
-            elif fix_swapped:
-                if (shapes[0] == B.shape(self.gt_tensor)[::-1]) and (len(shapes[0]) == 2):
-                    logger.warning(f"Ground truth tensor dimensions appear to be swapped. Reshaping from {B.shape(self.gt_tensor)} to {shapes[0]}")
-                    self.gt_tensor = B.reshape(self.gt_tensor, shapes[0])
-                    logger.info("Tensor shapes fixed successfully")
-                else:
-                    logger.error(f"Ground truth tensor shape {B.shape(self.gt_tensor)} incompatible with prediction tensor shape {shapes[0]}")
-                    raise ValueError(f"Ground truth tensor has incompatible shape: {B.shape(self.gt_tensor)} vs {shapes[0]}")
+        logger.debug(f"All prediction tensors have shape: {pred_shape}")
+        logger.debug(f"Ground truth tensor has shape: {gt_shape}")
+
+        if not pred_shape or pred_shape[0] <= 0 or gt_arr.size == 0:
+            raise ValueError("Prediction and ground truth tensors must be nonempty")
+
+        if gt_shape != pred_shape:
+            # Classification labels may be 1D (N,) or (N, 1), but sample count must always match.
+            if len(pred_shape) >= 2 and (len(gt_shape) == 1 or (len(gt_shape) == len(pred_shape) and gt_shape[-1] == 1)):
+                if gt_shape[0] != pred_shape[0]:
+                    raise ValueError(f"Ground truth sample count ({gt_shape[0]}) does not match prediction sample count ({pred_shape[0]})")
+            elif fix_swapped and (pred_shape == gt_shape[::-1]) and (len(pred_shape) == 2):
+                logger.warning(f"Ground truth tensor dimensions appear to be swapped. Reshaping from {gt_shape} to {pred_shape}")
+                self.gt_tensor = B.reshape(self.gt_tensor, pred_shape)
+                gt_arr = np.asarray(B.to_numpy(self.gt_tensor))
+                gt_shape = B.shape(self.gt_tensor)
+                logger.info("Tensor shapes fixed successfully")
             else:
-                logger.error(f"Ground truth tensor shape {B.shape(self.gt_tensor)} does not match prediction tensor shape {shapes[0]}")
-                raise ValueError(f"Ground truth tensor has different shape than input tensors: {shapes[0]} != {B.shape(self.gt_tensor)}")
+                logger.error(f"Ground truth tensor shape {gt_shape} incompatible with prediction tensor shape {pred_shape}")
+                raise ValueError(f"Ground truth tensor has incompatible shape: {gt_shape} vs {pred_shape}")
+
+        # Validate classification labels unconditionally after shape reconciliation,
+        # including when gt_shape == pred_shape == (N, 1).
+        if len(pred_shape) == 2 and (len(gt_shape) == 1 or (len(gt_shape) == 2 and gt_shape[1] == 1)):
+            if gt_shape[0] != pred_shape[0]:
+                raise ValueError(f"Ground truth sample count ({gt_shape[0]}) does not match prediction sample count ({pred_shape[0]})")
+            n_classes = 2 if pred_shape[1] == 1 else pred_shape[1]
+            y_flat = gt_arr.ravel()
+            if np.issubdtype(y_flat.dtype, np.floating) and not np.all(np.equal(y_flat, np.floor(y_flat))):
+                raise ValueError("Classification labels must be integer class indices")
+            y_int = y_flat.astype(np.int64)
+            if np.any((y_int < 0) | (y_int >= n_classes)):
+                raise ValueError(f"Labels must lie in [0, {n_classes - 1}], got min={y_int.min()}, max={y_int.max()}")
 
         logger.info("Input validation successful")
 

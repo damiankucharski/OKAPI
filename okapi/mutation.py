@@ -8,7 +8,7 @@ from okapi.node import MeanNode, OperatorNode, ValueNode
 from okapi.tree import Tree
 
 
-def mutate_parameters(tree: Tree, mutation_strength: float = 0.1, **kwargs):
+def mutate_parameters(tree: Tree, mutation_strength: float = 0.1, **kwargs: object) -> Tree:
     """
     Mutate parameters of all parametrized nodes in the tree.
 
@@ -40,9 +40,14 @@ def mutate_parameters(tree: Tree, mutation_strength: float = 0.1, **kwargs):
 
 
 def append_new_node_mutation(
-    tree: Tree, models: Sequence[Tensor], ids: None | Sequence[str | int] = None, allowed_ops: tuple[Type[OperatorNode], ...] = (MeanNode,),
-    max_depth: int | None = None, max_nodes: int | None = None, **kwargs
-):
+    tree: Tree,
+    models: Sequence[Tensor],
+    ids: None | Sequence[str | int] = None,
+    allowed_ops: tuple[Type[OperatorNode], ...] = (MeanNode,),
+    max_depth: int | None = None,
+    max_nodes: int | None = None,
+    **kwargs: object,
+) -> Tree:
     """
     Mutation that adds a new node to the tree.
 
@@ -106,7 +111,7 @@ def append_new_node_mutation(
     return tree
 
 
-def lose_branch_mutation(tree: Tree, **kwargs):
+def lose_branch_mutation(tree: Tree, **kwargs: object) -> Tree:
     """
     Mutation that removes a branch from the tree.
 
@@ -139,7 +144,7 @@ def lose_branch_mutation(tree: Tree, **kwargs):
     return tree
 
 
-def new_tree_from_branch_mutation(tree: Tree, **kwargs):
+def new_tree_from_branch_mutation(tree: Tree, **kwargs: object) -> Tree:
     """
     Mutation that creates a new tree from a branch of the existing tree.
 
@@ -168,13 +173,19 @@ def new_tree_from_branch_mutation(tree: Tree, **kwargs):
     logger.debug("Pruned node and its subtree to create new tree")
 
     assert isinstance(node, ValueNode)
-    new_tree = Tree.create_tree_from_root(node)
+    backend_name, pf = tree._eval_context_args()
+    new_tree = Tree.create_tree_from_root(
+        node,
+        mutation_chance=tree.mutation_chance,
+        backend_name=backend_name,
+        postprocessing_fn=pf,
+    )
 
     logger.info(f"Created new tree from branch with {new_tree.nodes_count} nodes")
     return new_tree
 
 
-def get_allowed_mutations(tree, max_depth: int | None = None, max_nodes: int | None = None):
+def get_allowed_mutations(tree: Tree, max_depth: int | None = None, max_nodes: int | None = None) -> list[Callable]:
     """
     Determines which mutation operations are valid for a given tree.
 
@@ -182,10 +193,11 @@ def get_allowed_mutations(tree, max_depth: int | None = None, max_nodes: int | N
     can be safely applied without violating constraints.
 
     Args:
-        tree: The tree to analyze
+        tree: The tree to analyze.
         max_depth: Optional hard cap on tree depth.
         max_nodes: Optional hard cap on node count.
 
+    Note:
         Both caps are honoured *exactly* via ``tree.legal_append_targets``:
         ``append_new_node_mutation`` is offered iff at least one attachment point keeps the
         result within both caps. A depth cap does not forbid append outright -- append can
@@ -194,7 +206,7 @@ def get_allowed_mutations(tree, max_depth: int | None = None, max_nodes: int | N
         would overflow. The two shrinking mutations are always depth/size-safe.
 
     Returns:
-        A list of mutation functions that are valid for the given tree
+        A list of mutation functions that are valid for the given tree.
     """
     logger.debug(f"Determining allowed mutations for tree with {tree.nodes_count} nodes")
     allowed_mutations: list[Callable] = []

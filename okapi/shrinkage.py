@@ -4,6 +4,7 @@ The functions in this module are deliberately independent from the evolutionary
 loop. They can be used for post-hoc saved-front analysis now and for a later
 fitness-wrapped in-training condition without adding a new tree node type.
 """
+
 from __future__ import annotations
 
 from collections.abc import Sequence

@@ -16,8 +16,14 @@ Key components:
 
 import os
 import sys
+from importlib.metadata import PackageNotFoundError, version
 
 from loguru import logger
+
+try:
+    __version__ = version("okapi")
+except PackageNotFoundError:
+    __version__ = "2.1.0"
 
 # Configure loguru logger (WARNING by default to avoid inner-loop overhead; override via OKAPI_LOG_LEVEL)
 log_level = os.environ.get("OKAPI_LOG_LEVEL", "WARNING")
@@ -29,6 +35,6 @@ from okapi.islands import HeterogeneousIslandOkapi  # noqa: E402
 from okapi.okapi import Okapi  # noqa: E402
 from okapi.selection import select_pareto_1se  # noqa: E402
 
-__all__ = ["HeterogeneousIslandOkapi", "Okapi", "select_pareto_1se"]
+__all__ = ["HeterogeneousIslandOkapi", "Okapi", "__version__", "select_pareto_1se"]
 
 logger.trace(f"{Okapi}")

@@ -29,6 +29,7 @@ from okapi.operators import (
 )
 from okapi.pareto import maximize
 from okapi.population import choose_pareto
+from okapi.selection import row_brier_loss
 from okapi.tree import Tree
 
 
@@ -399,3 +400,432 @@ def test_streaming_calculate_matches_op_for_new_operators():
     _eval_both(ClassWeightedLogitNode, np.array([[1.2], [0.5], [2.1], [0.3]]), 0.4)
     _eval_both(SpreadDampenedMeanNode, 0.8, 4.5, 0.7, 3.0)
     _eval_both(ProbXorNode)
+
+
+def test_o1_cross_engine_isolation_and_persistence(tmp_path):
+    """O1: Creating a multiclass engine must not alter an existing binary tree's output."""
+    rng_dir_a = tmp_path / "a"
+    rng_dir_a.mkdir()
+    np.save(rng_dir_a / "m0.npy", np.array([[0.2], [0.6]]))
+    np.save(rng_dir_a / "m1.npy", np.array([[0.4], [0.8]]))
+    gt_a = tmp_path / "gt_a.npy"
+    np.save(gt_a, np.array([0, 1]))
+
+    eng_a = HeterogeneousIslandOkapi(
+        rng_dir_a,
+        gt_a,
+        backend="numpy",
+        seed=0,
+        palettes=((MEAN,),),
+        objective_functions=(_brier_obj,),
+    )
+    bin_tree = next(t for t in eng_a.islands[0].population if t.op_nodes)
+    before = np.asarray(bin_tree.predict(clear_cache=True)).copy()
+    np.testing.assert_allclose(before.ravel(), [0.3, 0.7], atol=1e-12)
+
+    # Create a multiclass engine with simplex normalization
+    rng_dir_b = tmp_path / "b"
+    rng_dir_b.mkdir()
+    y_b = np.arange(30) % 3
+    for i in (1, 2):
+        np.save(rng_dir_b / f"m{i}.npy", np.eye(3)[(y_b + i) % 3])
+    gt_b = tmp_path / "gt_b.npy"
+    np.save(gt_b, y_b)
+
+    eng_b = HeterogeneousIslandOkapi(
+        rng_dir_b,
+        gt_b,
+        backend="numpy",
+        seed=0,
+        palettes=((MEAN,),),
+        objective_functions=(_brier_obj,),
+        postprocessing_function=scale_vector_to_sum_1,
+    )
+    # Binary tree output must remain identical despite eng_b construction
+    after = np.asarray(bin_tree.predict(clear_cache=True))
+    np.testing.assert_allclose(after, before, atol=1e-12)
+    # Reverse order: multiclass prediction stays normalized
+    mc_tree = next(t for t in eng_b.islands[0].population if t.op_nodes)
+    mc_pred = np.asarray(mc_tree.predict(clear_cache=True))
+    np.testing.assert_allclose(mc_pred.sum(axis=1), 1.0, atol=1e-12)
+    # Save/load in a nested directory that does not yet exist (O1 + O6)
+    arch_path = tmp_path / "nested_artifacts" / "mc_tree.pkl"
+    mc_tree.save_tree_architecture(arch_path)
+    # Change global postprocessor to identity before loading
+    set_postprocessing_function(lambda x: x)
+    loaded, _ = Tree.load_tree(arch_path, rng_dir_b)
+    np.testing.assert_allclose(loaded.predict(clear_cache=True), mc_pred, atol=1e-12)
+
+
+def test_o1_custom_postprocessor_override_and_legacy_pickle(tmp_path):
+    """O1: Custom postprocessors reload via override and legacy pickles still work."""
+    p0 = np.array([[0.2, 0.8], [0.6, 0.4]])
+    root = ValueNode(None, p0 * 2.0, "m0")
+    root.add_child(MeanNode([ValueNode(None, p0 * 2.0, "m1")]))
+    t = Tree.create_tree_from_root(root)
+    arch = tmp_path / "legacy.pkl"
+    # Simulate an older pickle lacking eval context attributes
+    del t._backend_name
+    del t._postprocessing_fn
+    del t._postprocessing_name
+    from okapi.utils import Pickle
+
+    Pickle.save(arch, t)
+    loaded = Tree.load_tree_architecture(arch, postprocessing_function=scale_vector_to_sum_1, backend="numpy")
+    loaded.root.value = p0 * 2.0
+    loaded.root.children[0].children[0].value = p0 * 2.0
+    out = np.asarray(loaded.predict(clear_cache=True))
+    np.testing.assert_allclose(out, p0, atol=1e-12)
+
+
+def test_o2_zero_mass_min_and_nonfinite_rejection(tmp_path):
+    """O2: Disjoint one-hot MIN yields finite uniform probabilities matching reported Brier."""
+    from okapi.operators import MIN
+
+    fit_dir = tmp_path / "disjoint"
+    fit_dir.mkdir()
+    y = np.arange(30) % 3
+    for i in (1, 2):
+        np.save(fit_dir / f"m{i}.npy", np.eye(3)[(y + i) % 3])
+    gt_path = tmp_path / "gt.npy"
+    np.save(gt_path, y)
+
+    eng = HeterogeneousIslandOkapi(
+        fit_dir,
+        gt_path,
+        backend="numpy",
+        seed=0,
+        palettes=((MIN,),),
+        objective_functions=(_brier_obj,),
+        postprocessing_function=scale_vector_to_sum_1,
+    )
+    eng.train(1)
+    selected, info = eng.select_pareto_tree()
+    preds = np.asarray(selected.predict(clear_cache=True))
+    assert np.all(np.isfinite(preds))
+    assert np.all(preds >= 0.0)
+    np.testing.assert_allclose(preds.sum(axis=1), 1.0, atol=1e-12)
+    recomputed = float(row_brier_loss(preds, y).mean())
+    np.testing.assert_allclose(info["chosen_mean_loss"], recomputed, atol=1e-12)
+
+    # Nonfinite outputs must be rejected by row_brier_loss and select_pareto_1se
+    bad = ValueNode(None, np.array([[np.nan, 1.0, 0.0]]), "bad")
+    with pytest.raises(ValueError, match="nonfinite"):
+        row_brier_loss(bad.value, np.array([0]))
+    with pytest.raises(ValueError, match="invalid"):
+        select_pareto_1se([Tree.create_tree_from_root(bad)], np.array([0]))
+
+    # Torch backend zero-mass consistency
+    import torch
+
+    t_zero = torch.zeros((4, 3), dtype=torch.float32)
+    t_out = scale_vector_to_sum_1(t_zero)
+    assert torch.all(torch.isfinite(t_out))
+    np.testing.assert_allclose(t_out.numpy(), np.full((4, 3), 1.0 / 3.0), atol=1e-6)
+
+    t_int_zero = torch.zeros((2, 3), dtype=torch.int64)
+    t_int_out = scale_vector_to_sum_1(t_int_zero)
+    assert t_int_out.is_floating_point()
+    np.testing.assert_allclose(t_int_out.numpy(), np.full((2, 3), 1.0 / 3.0), atol=1e-12)
+
+
+def test_o3_strict_label_and_loss_validation(tmp_path):
+    """O3: Mismatched label lengths, out-of-range labels, and bad custom losses fail loudly."""
+    d = tmp_path / "mismatched"
+    d.mkdir()
+    np.save(d / "m0.npy", np.full((100, 1), 0.48))
+    np.save(d / "m1.npy", np.full((100, 1), 0.52))
+    gt_one = tmp_path / "gt_one.npy"
+    np.save(gt_one, np.array([1]))
+    with pytest.raises(ValueError, match="sample count"):
+        HeterogeneousIslandOkapi(d, gt_one, backend="numpy", palettes=((MEAN,),), objective_functions=(_brier_obj,))
+
+    # Reverse mismatch: 1 row with 100 labels
+    d1 = tmp_path / "one_row"
+    d1.mkdir()
+    np.save(d1 / "m0.npy", np.array([[0.48]]))
+    np.save(d1 / "m1.npy", np.array([[0.52]]))
+    gt_100 = tmp_path / "gt_100.npy"
+    np.save(gt_100, np.zeros(100, dtype=int))
+    with pytest.raises(ValueError, match="sample count"):
+        HeterogeneousIslandOkapi(d1, gt_100, backend="numpy", palettes=((MEAN,),), objective_functions=(_brier_obj,))
+
+    # Valid 1-row dataset works
+    gt_valid_1 = tmp_path / "gt_v1.npy"
+    np.save(gt_valid_1, np.array([1]))
+    eng_1 = HeterogeneousIslandOkapi(d1, gt_valid_1, backend="numpy", palettes=((MEAN,),), objective_functions=(_brier_obj,))
+    eng_1.train(1)
+    _, diag = eng_1.select_pareto_tree()
+    assert np.isfinite(diag["chosen_mean_loss"])
+
+    # Custom row_loss_fn returning wrong length raises ValueError
+    tree = eng_1.pareto_trees[0]
+    with pytest.raises(ValueError, match="row_loss_fn"):
+        select_pareto_1se([tree], np.array([1]), row_loss_fn=lambda p, y: np.array([0.1, 0.2]))
+
+
+def test_o4_hard_evaluation_budget(tmp_path):
+    """O4: max_evaluations is a hard cap across initialization, evolution, and memetics."""
+    d = tmp_path / "budget"
+    d.mkdir()
+    rng = np.random.default_rng(42)
+    y = rng.integers(0, 2, 128)
+    for i in range(6):
+        p = np.clip(np.where(y == 1, 0.75, 0.25) + rng.normal(0, 0.15, 128), 0.02, 0.98)[:, None]
+        np.save(d / f"m{i}.npy", p)
+    gt = tmp_path / "gt.npy"
+    np.save(gt, y)
+
+    for cap in (1, 120):
+        eng = HeterogeneousIslandOkapi(
+            d,
+            gt,
+            backend="numpy",
+            seed=0,
+            memetic_trials=4,
+            objective_functions=(_brier_obj,),
+        )
+        eng.train(iterations=20, max_evaluations=cap)
+        assert eng.total_evaluations <= cap
+        assert sum(eng.evaluations_per_island) == eng.total_evaluations
+        best, diag = eng.select_pareto_tree()
+        assert best.nodes_count >= 1
+        assert np.isfinite(diag["chosen_mean_loss"])
+
+
+def test_resume_scores_pending_seeds_before_parent_selection(tmp_path):
+    models = tmp_path / "models"
+    models.mkdir()
+    y = np.array([0, 1])
+    np.save(tmp_path / "y.npy", y)
+    for i, p in enumerate(([0.2, 0.6], [0.4, 0.8])):
+        np.save(models / f"m{i}.npy", np.array(p)[:, None])
+    engine = HeterogeneousIslandOkapi(
+        models, tmp_path / "y.npy", palettes=((MEAN,),), objective_functions=(_brier_obj,), backend="numpy", postprocessing_function=None
+    )
+    island = engine.islands[0]
+    original = list(island.population)
+    # With two providers, many of the shallow mean seeds coincide.
+    assert len({tree.structural_key() for tree in original}) < len(original)
+    for cap in (1, 2, len(original)):
+        engine.train(1, max_evaluations=cap)
+        assert engine.total_evaluations == cap
+        assert island.population == original[:cap]
+        assert island.fitnesses is not None
+        np.testing.assert_allclose(island.fitnesses[:, 0], [_brier_obj(t.predict(), y) for t in island.population])
+        assert engine.pareto_trees
+
+    # Enough for one new candidate after deduplication. Retain all scored parents.
+    engine.train(1, max_evaluations=len(original) + 1)
+    assert engine.total_evaluations <= len(original) + 1
+    assert len(island.population) >= island.tournament_size
+    np.testing.assert_allclose(island.fitnesses[:, 0], [_brier_obj(t.predict(), y) for t in island.population])
+    engine.train(2, max_evaluations=100)
+    assert len(original) < engine.total_evaluations <= 100
+    assert np.isfinite(engine.select_pareto_tree()[1]["chosen_mean_loss"])
+
+
+@pytest.mark.parametrize("p", [[-0.1, 1.0], [0.0, 1.1]])
+def test_binary_brier_rejects_out_of_range_scores(p):
+    y = np.array([0, 1])
+    with pytest.raises(ValueError, match="Binary probabilities"):
+        row_brier_loss(np.asarray(p), y)
+    tree = Tree.create_tree_from_root(ValueNode(None, np.asarray(p)[:, None], "invalid"))
+    with pytest.raises(ValueError, match="Binary probabilities"):
+        select_pareto_1se([tree], y)
+    np.testing.assert_array_equal(row_brier_loss(np.array([-1e-14, 1.0 + 1e-14]), y), [0, 0])
+
+
+def test_o5_full_precision_fitness_preserves_better_candidate(tmp_path):
+    """O5: Full-precision fitness preserves the 3-node mean tree that rounding drops."""
+    d = tmp_path / "precision"
+    d.mkdir()
+    np.save(d / "m0.npy", np.full((100, 1), 0.48))
+    np.save(d / "m1.npy", np.full((100, 1), 0.52))
+    gt = tmp_path / "gt.npy"
+    y = np.array([0, 1] * 50)
+    np.save(gt, y)
+
+    eng_full = HeterogeneousIslandOkapi(d, gt, backend="numpy", seed=4, palettes=((MEAN,),), population_size=2, objective_functions=(_brier_obj,))
+    trees = list(eng_full.islands[0].population)[:3]
+    raw = np.array([[_brier_obj(t.predict(clear_cache=True), y)] for t in trees])
+    front_full, _ = choose_pareto(trees, raw, 3, (maximize,), True, complexity_mode="dof")
+    front_round, _ = choose_pareto(trees, raw.round(3), 3, (maximize,), True, complexity_mode="dof")
+    assert sorted(t.nodes_count for t in front_full) == [1, 1, 3]
+    assert sorted(t.nodes_count for t in front_round) == [1, 1]
+    _, d0 = select_pareto_1se(front_full, y, se_factor=0.0)
+    _, d1 = select_pareto_1se(front_full, y, se_factor=1.0)
+    np.testing.assert_allclose(d0["chosen_mean_loss"], 0.5000, atol=1e-6)
+    np.testing.assert_allclose(d1["chosen_mean_loss"], 0.5008, atol=1e-6)
+
+    eng_full.train(1)
+    assert any(t.nodes_count == 3 for t in eng_full.pareto_trees)
+
+    eng_round = HeterogeneousIslandOkapi(
+        d,
+        gt,
+        backend="numpy",
+        seed=4,
+        palettes=((MEAN,),),
+        population_size=2,
+        fitness_precision=3,
+        objective_functions=(_brier_obj,),
+    )
+    eng_round.train(1)
+    assert all(t.nodes_count == 1 for t in eng_round.pareto_trees)
+
+
+def test_tree_evaluation_recalculate_and_predict_consistent_before_and_after_reload(tmp_path):
+    """Round 2 #1: evaluation, recalculate, predict, and reload all agree under bound context."""
+    from okapi.functions import set_multiclass_postprocessing
+    from okapi.globals import _passthrough
+    from okapi.node import MinNode
+    from okapi.tree import Tree
+
+    prev_pf = postprocessing_function._postprocessing_function
+    try:
+        set_postprocessing_function(_passthrough)
+        d = tmp_path / "mc_zero"
+        d.mkdir()
+        a = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+        b = np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+        np.save(d / "m0.npy", a)
+        np.save(d / "m1.npy", b)
+
+        root = ValueNode(None, a, "m0.npy")
+        root.add_child(MinNode([ValueNode(None, b, "m1.npy")]))
+        tree = Tree.create_tree_from_root(root, backend_name="numpy", postprocessing_fn=scale_vector_to_sum_1)
+
+        expected = np.full((2, 3), 1.0 / 3.0)
+        np.testing.assert_allclose(tree.predict(), expected, atol=1e-12)
+        np.testing.assert_allclose(tree.recalculate(), expected, atol=1e-12)
+        np.testing.assert_allclose(tree.predict(), expected, atol=1e-12)
+        np.testing.assert_allclose(tree.evaluation, expected, atol=1e-12)
+        np.testing.assert_allclose(tree.predict(), expected, atol=1e-12)
+
+        # Even if the global postprocessor switches to multiclass or passthrough, saved/reloaded matches.
+        arch = tmp_path / "nested" / "min_tree.pkl"
+        tree.save_tree_architecture(arch)
+        set_multiclass_postprocessing()
+        set_postprocessing_function(_passthrough)
+
+        loaded, _ = Tree.load_tree(arch, d)
+        np.testing.assert_allclose(loaded.evaluation, expected, atol=1e-12)
+        np.testing.assert_allclose(loaded.recalculate(), expected, atol=1e-12)
+        np.testing.assert_allclose(loaded.predict(), expected, atol=1e-12)
+        np.testing.assert_allclose(loaded.do_pred_on_another_tensors(preds_directory=d), expected, atol=1e-12)
+    finally:
+        set_postprocessing_function(prev_pf)
+
+
+def test_explicit_none_postprocessing_ignores_global_multiclass(tmp_path):
+    """Round 2 #2: explicit postprocessing_function=None binds passthrough instead of global."""
+    from okapi.functions import set_multiclass_postprocessing
+
+    prev_pf = postprocessing_function._postprocessing_function
+    try:
+        d = tmp_path / "bin_iso"
+        d.mkdir()
+        y = np.array([0, 1, 0, 1, 0, 1, 0, 1])
+        m0 = np.array([[0.2], [0.8], [0.3], [0.7], [0.1], [0.9], [0.25], [0.75]])
+        m1 = np.array([[0.4], [0.6], [0.2], [0.8], [0.3], [0.7], [0.45], [0.55]])
+        np.save(d / "m0.npy", m0)
+        np.save(d / "m1.npy", m1)
+        gt = tmp_path / "gt.npy"
+        np.save(gt, y)
+
+        set_multiclass_postprocessing()
+        eng_single = Okapi(
+            preds_source=d,
+            gt_path=gt,
+            population_size=2,
+            population_multiplier=1,
+            tournament_size=2,
+            allowed_ops=(MEAN,),
+            objective_functions=(_brier_obj,),
+            objectives=(maximize,),
+            backend="numpy",
+            postprocessing_function=None,
+            seed=0,
+            show_progress=False,
+        )
+        eng_single.train(1)
+        for t in eng_single.pareto_trees:
+            pred = np.asarray(t.predict())
+            assert not np.allclose(pred, 1.0)
+
+        eng_islands = HeterogeneousIslandOkapi(
+            preds_source=d,
+            gt_path=gt,
+            population_size=2,
+            population_multiplier=1,
+            tournament_size=2,
+            palettes=((MEAN,),),
+            objective_functions=(_brier_obj,),
+            objectives=(maximize,),
+            backend="numpy",
+            postprocessing_function=None,
+            seed=0,
+            n_seeds_per_island=2,
+        )
+        eng_islands.train(1)
+        best, _ = eng_islands.select_pareto_tree()
+        assert not np.allclose(np.asarray(best.predict()), 1.0)
+        assert postprocessing_function._postprocessing_function is scale_vector_to_sum_1
+    finally:
+        set_postprocessing_function(prev_pf)
+
+
+def test_2d_column_vector_float_labels_rejected(tmp_path):
+    """Round 2 #3: fractional labels in (N,), (N, 1), or transposed (1, N) shapes are rejected."""
+    from okapi.fitness import average_precision_fitness
+
+    d = tmp_path / "bad_labels"
+    d.mkdir()
+    np.save(d / "m0.npy", np.array([[0.1], [0.4], [0.7], [0.9]]))
+    np.save(d / "m1.npy", np.array([[0.2], [0.5], [0.6], [0.8]]))
+
+    for name, arr in (
+        ("1d", np.array([0.0, 0.5, 1.0, 1.0])),
+        ("col", np.array([[0.0], [0.5], [1.0], [1.0]])),
+        ("row", np.array([[0.0, 0.5, 1.0, 1.0]])),
+    ):
+        gt = tmp_path / f"gt_{name}.npy"
+        np.save(gt, arr)
+        with pytest.raises(ValueError, match="integer class indices"):
+            Okapi(
+                preds_source=d,
+                gt_path=gt,
+                population_size=2,
+                population_multiplier=1,
+                tournament_size=2,
+                backend="numpy",
+                seed=0,
+                show_progress=False,
+            )
+        with pytest.raises(ValueError, match="integer class indices"):
+            HeterogeneousIslandOkapi(
+                preds_source=d,
+                gt_path=gt,
+                population_size=2,
+                population_multiplier=1,
+                tournament_size=2,
+                backend="numpy",
+                seed=0,
+            )
+
+    pytest.importorskip("torch")
+    from okapi.fitness import accuracy_fitness
+
+    with pytest.raises(ValueError, match="integer class indices"):
+        average_precision_fitness(
+            np.array([[0.1], [0.4], [0.7], [0.9]]),
+            np.array([[0.0], [0.5], [1.0], [1.0]]),
+            task="binary",
+        )
+    with pytest.raises(ValueError, match="integer class indices"):
+        accuracy_fitness(
+            np.array([0.1, 0.2, 0.8, 0.9]),
+            np.array([0.0, 0.5, 1.0, 1.0]),
+            task="binary",
+        )

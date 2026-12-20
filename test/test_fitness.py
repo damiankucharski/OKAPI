@@ -107,3 +107,18 @@ def test_fitness_with_numpy_array(ground_truth):
     assert 0 <= ap_score <= 1
     assert 0 <= roc_score <= 1
     assert 0 <= acc_score <= 1
+
+
+@pytest.mark.parametrize("as_column", [False, True])
+@pytest.mark.parametrize("n", [1, 4])
+def test_accuracy_accepts_binary_probability_column(as_column, n):
+    predictions = np.array([0.1, 0.2, 0.8, 0.9])[:n, None]
+    labels = np.array([0, 0, 1, 1])[:n]
+    if as_column:
+        labels = labels[:, None]
+    assert accuracy_fitness(predictions, labels, task="binary") == 1.0
+
+
+def test_accuracy_rejects_mismatched_binary_sample_counts():
+    with pytest.raises((RuntimeError, ValueError), match="shape"):
+        accuracy_fitness(np.array([[0.1], [0.8]]), np.array([1]))
