@@ -31,7 +31,7 @@ from okapi.operators import CLOSE_THRESHOLD, FAR_THRESHOLD, MAX, MEAN, MIN, WEIG
 from okapi.pareto import _get_optimal_point_based_on_list_of_objective_functions, maximize
 from okapi.population import choose_pareto, choose_pareto_then_proximity, initialize_individuals
 from okapi.tree import Tree
-from okapi.utils import first_uniques_mask, mark_paths
+from okapi.utils import mark_paths
 
 
 class Okapi:
@@ -166,6 +166,7 @@ class Okapi:
             self.should_stop = False
 
             self.population = self._initialize_population()
+        self._pending_initial: List[Tree] = []
         self.additional_population: List[Tree] = []  # for potential callbacks
         self.fitnesses: None | npt.NDArray[np.float64] = None
 
@@ -242,6 +243,19 @@ class Okapi:
             return None
         return max(0, max_total_evals - self.total_evaluations)
 
+    def _score_initial_population(self, remaining: int | None) -> None:
+        """Only expose scored trees to Pareto selection. Keep the rest for a later train call."""
+        pending = self.population if self.fitnesses is None else self._pending_initial
+        batch = pending[:remaining]
+        scores = self._format_fitness(self._calculate_fitnesses(batch))
+        self._pending_initial = pending[len(batch) :]
+        if self.fitnesses is None:
+            self.population = batch
+            self.fitnesses = scores
+        else:
+            self.population.extend(batch)
+            self.fitnesses = np.vstack([self.fitnesses, scores])
+
     def run_iteration(self, *, max_total_evals: int | None = None) -> None:
         """Run a single iteration of the evolutionary algorithm.
 
@@ -252,19 +266,16 @@ class Okapi:
             max_total_evals: Optional hard cap on cumulative evaluations for this engine.
         """
         logger.info("Starting evolution iteration")
-        if self.fitnesses is None:
-            rem = self._remaining_budget(max_total_evals)
-            if rem == 0:
-                return
-            if rem is not None and rem < len(self.population):
-                self.population = self.population[:rem]
-            self.fitnesses = self._format_fitness(self._calculate_fitnesses(self.population, max_evals=rem))
-
         rem = self._remaining_budget(max_total_evals)
         if rem == 0:
             return
+        if self.fitnesses is None or self._pending_initial:
+            self._score_initial_population(rem)
+            if self._remaining_budget(max_total_evals) == 0:
+                return
 
         logger.debug("Performing tournament selection and crossover")
+        assert self.fitnesses is not None
         assert self.fitnesses.shape[0] == len(self.population)
         crossover_count = self._perform_crossovers(self.fitnesses)
         assert self.fitnesses.shape[0] == len(self.population)
@@ -277,43 +288,25 @@ class Okapi:
 
         joined_population = self.population + self.additional_population
         self._bind_context(joined_population)
-        if self.use_structural_key:
-            seen = set()
-            deduped = []
-            for tree in joined_population:
-                key = tree.structural_key()
-                if key not in seen:
-                    seen.add(key)
-                    deduped.append(tree)
-            candidate_population = deduped
-            removed = len(joined_population) - len(deduped)
-        else:
-            joined_arr = np.array(joined_population)
-            codes = np.array([tree.__repr__() for tree in joined_arr])
-            mask = first_uniques_mask(codes)
-            candidate_population = list(joined_arr[mask])
-            removed = len(joined_arr) - int(sum(mask))
+        seen: set[tuple | str] = set()
+        unique_indices = []
+        for i, tree in enumerate(joined_population):
+            key = tree.structural_key() if self.use_structural_key else repr(tree)
+            if key not in seen:
+                seen.add(key)
+                unique_indices.append(i)
+        candidate_population = [joined_population[i] for i in unique_indices]
+        removed = len(joined_population) - len(candidate_population)
 
         rem = self._remaining_budget(max_total_evals)
         if rem is not None and rem < len(candidate_population):
-            if rem == 0:
-                self.additional_population = []
-                return
-            # Evaluate only as many candidates as fit in the hard cap and merge with
-            # already-evaluated survivors so valid prior trees are never dropped silently.
-            new_only = (
-                candidate_population[len(self.population) :]
-                if candidate_population[: len(self.population)] == self.population
-                else candidate_population
-            )
-            eval_batch = new_only[:rem]
-            new_fits = self._format_fitness(self._calculate_fitnesses(eval_batch, max_evals=rem))
-            if new_only is candidate_population:
-                self.population = eval_batch
-                self.fitnesses = new_fits
-            else:
-                self.population = self.population + eval_batch
-                self.fitnesses = np.vstack([self.fitnesses, new_fits])
+            # Deduplication keeps the first occurrence, with parents before children.
+            # Seed trees can be duplicates too, so count the parents that actually survived.
+            kept = [i for i in unique_indices if i < len(self.population)]
+            eval_batch = candidate_population[len(kept) : len(kept) + rem]
+            new_fits = self._format_fitness(self._calculate_fitnesses(eval_batch))
+            self.population = candidate_population[: len(kept)] + eval_batch
+            self.fitnesses = np.vstack([self.fitnesses[kept], new_fits])
         else:
             self.population = candidate_population
             self.fitnesses = self._format_fitness(self._calculate_fitnesses(self.population))
@@ -508,6 +501,8 @@ class Okapi:
         Args:
             iterations: Maximum number of evolution iterations to run.
             max_evaluations: Optional hard cap on cumulative training evaluations.
+                Raising the cap on a later call finishes any pending initial evaluations
+                before selecting parents.
         """
         if max_evaluations is not None and max_evaluations <= 0:
             raise ValueError("max_evaluations must be a positive integer or None")
