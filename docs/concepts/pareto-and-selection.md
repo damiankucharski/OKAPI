@@ -36,6 +36,12 @@ This MDL/DOF measure introduces **zero tunable hyperparameters**. With `complexi
 
 ## Paired 1-SE Selection (`select_pareto_1se`)
 
+For binary tasks, the default `row_brier_loss` expects the positive-class
+probability in each row. It returns the sum over both classes,
+$2(p_i - y_i)^2$. Values outside $[0, 1]$ raise `ValueError` beyond a
+roundoff tolerance of $10^{-12}$. Convert logits to probabilities first,
+or pass a `row_loss_fn` appropriate for your model output.
+
 In practice, carving out yet another holdout split solely to choose one tree from the Pareto front shrinks the already scarce fitting set. Instead, `select_pareto_1se` uses the **existing fitting labels** with a paired standard error test:
 
 1. Compute the sample loss vector $\ell_i(T)$ (Brier score by default, or any custom `row_loss_fn`) for every Pareto candidate $T$ on the $N$ fitting samples.

@@ -52,7 +52,15 @@ Each island starts with singleton trees (one per distinct base model, capped at 
 
 ### Ring Migration & Budget Accounting
 - Every `migration_interval` generations, each evaluated island exports its top `migration_count` Pareto trees (ranked via `sort_by_optimal_point_proximity`, supporting both `maximize` and `minimize` objectives) to the next island in the ring.
-- `engine.total_evaluations` counts every tree evaluation across all islands (including any memetic probes). Passing `max_evaluations` to `engine.train(iterations, max_evaluations=...)` cleanly halts search when the budget is reached; `_merged_pareto()` merges all evaluated islands safely even under tight budgets.
+- `engine.total_evaluations` counts training evaluations across all islands, including memetic probes. The per-island counts in `engine.evaluations_per_island` sum to this total.
+
+The evaluation cap is cumulative. If the first call stops after scoring one tree,
+you can select that tree immediately. A later call with a larger cap finishes
+scoring the remaining initial trees on that island before selecting parents.
+For example, after `engine.train(1, max_evaluations=1)`, a call to
+`engine.train(10, max_evaluations=100)` can spend up to 99 more evaluations.
+Each call starts a new generation counter for migration, so splitting a run can
+change its trajectory.
 
 ## Optional Elite Memetic Refinement
 

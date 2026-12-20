@@ -21,64 +21,71 @@ OKAPI evolves interpretable computational trees that combine probability predict
 
 ## Installation
 
-Requires Python 3.10+.
+Use Python 3.10 or later. The examples below use NumPy and work with the core installation.
 
 ```bash
-git clone https://github.com/damiankucharski/OKAPI.git
+git clone --branch dev https://github.com/damiankucharski/OKAPI.git
 cd OKAPI
-uv sync --all-groups --all-extras
+python -m pip install -e .
 ```
 
-Or with `pip`:
-
-```bash
-pip install -e .
-```
+For the PyTorch backend and metrics such as Average Precision, install `python -m pip install -e ".[torch]"`.
+For development with uv, run `uv sync --all-groups --all-extras` and use `uv run python`.
 
 ---
 
 ## Quickstart
 
-### Heterogeneous Islands + Paired 1-SE Selection (Recommended)
+Start with the [six-model example](docs/getting-started.md#1-prepare-fitting-and-test-predictions) or supply your own binary predictions.
+Use one `[N, 1]` NumPy array of positive-class probabilities per model in `data/fit_preds/`.
+Save the matching labels separately in `data/fit_gt.npy`. Keep rows aligned across models.
+Use the same model filenames in `data/test_preds/`.
 
-Save each base model's fitting predictions as a `.npy` (or `.pt`) array in a directory (shape `[N, 1]` for binary or `[N, C]` for multiclass), along with integer ground truth labels:
+### Evolve on multiple islands
+
+The default objective uses Average Precision. Here we explicitly maximize a score based on Brier loss, so the search and final selection both reward accurate probabilities. A perfect prediction has a score of 1.
 
 ```python
 from okapi import HeterogeneousIslandOkapi
-from okapi.functions import scale_vector_to_sum_1  # use for multiclass probability outputs
+from okapi.selection import row_brier_loss
+
+
+def brier_fitness(predictions, labels):
+    return 1.0 - 0.5 * float(row_brier_loss(predictions, labels).mean())
+
 
 engine = HeterogeneousIslandOkapi(
-    preds_source="path/to/fit_predictions/",
-    gt_path="path/to/fit_labels.npy",
+    preds_source="data/fit_preds/",
+    gt_path="data/fit_gt.npy",
+    objective_functions=(brier_fitness,),
     population_size=12,
     max_nodes=25,
-    complexity_mode="dof",      # accounts for nodes + continuous parameters
+    complexity_mode="dof",
     migration_interval=10,
     migration_count=1,
     backend="numpy",
     seed=0,
 )
-
 engine.train(iterations=40, max_evaluations=2400)
-
-# Select the simplest Pareto tree within 1 paired SE on the fitting split
 best_tree, diag = engine.select_pareto_tree(se_factor=1.0)
 print(best_tree, diag["chosen_nodes"], diag["chosen_params"])
-
-# Apply the evolved tree to test predictions
-test_preds = best_tree.do_pred_on_another_tensors(preds_directory="path/to/test_predictions/")
+test_preds = best_tree.do_pred_on_another_tensors(preds_directory="data/test_preds/")
 ```
 
-### Single Population `Okapi`
+### Compare with one population
+
+Reuse `brier_fitness` from the first example. The single population starts with one tree per selected model.
+Choose a population size no larger than the number of available models and a tournament size no larger than the population.
 
 ```python
 from okapi import Okapi
 from okapi.operators import LOGIT_MEAN, MAX, MEAN, MIN, WEIGHTED_LOGIT_MEAN, WEIGHTED_MEAN
 
-engine = Okapi(
-    preds_source="path/to/fit_predictions/",
-    gt_path="path/to/fit_labels.npy",
-    population_size=12,
+single = Okapi(
+    preds_source="data/fit_preds/",
+    gt_path="data/fit_gt.npy",
+    objective_functions=(brier_fitness,),
+    population_size=6,
     population_multiplier=2,
     tournament_size=3,
     allowed_ops=(MEAN, MIN, MAX, WEIGHTED_MEAN, LOGIT_MEAN, WEIGHTED_LOGIT_MEAN),
@@ -88,11 +95,14 @@ engine = Okapi(
     backend="numpy",
     seed=0,
 )
-
-engine.train(iterations=50)
-best_tree, diag = engine.select_pareto_tree(se_factor=1.0)
-fit_preds = best_tree.predict(clear_cache=True)
+single.train(iterations=50)
+single_tree, single_diag = single.select_pareto_tree(se_factor=1.0)
+single_test_preds = single_tree.do_pred_on_another_tensors(preds_directory="data/test_preds/")
 ```
+
+For multiclass data, supply `[N, C]` probability matrices and integer labels in `[0, C - 1]`.
+Import `scale_vector_to_sum_1` from `okapi.functions` and pass
+`postprocessing_function=scale_vector_to_sum_1` to each engine to normalize multiclass outputs.
 
 ---
 

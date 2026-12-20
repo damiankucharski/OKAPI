@@ -130,7 +130,9 @@ In OKAPI 2.1, `save_tree_architecture` creates missing parent directories automa
 
 ## Single Population Usage
 
-If you want a single homogeneous population with a custom operator subset, use `Okapi` directly. Match `population_size` to at most the number of input files when initializing singletons (the six files created above use `population_size=6`):
+Use `Okapi` directly to evolve a single population with a custom set of operators.
+Each initial tree uses a different model. With the six files created above, choose
+`population_size=6` or fewer and keep `tournament_size` within that population.
 
 ```python
 from okapi import Okapi
