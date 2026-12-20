@@ -143,7 +143,15 @@ def accuracy_fitness(tree_or_prediction: Tree | Tensor, gt: Tensor, task: Litera
         _validate_classification_gt(gt_t)
 
         num_classes = _infer_num_classes(gt_t, task)
-        gt_t = gt_t.squeeze().int()
+        if task == "binary" and pred.ndim <= 2 and gt_t.ndim <= 2:
+            # Remove only the class axis. A single observation still needs a batch axis.
+            if pred.ndim == 2 and pred.shape[1] == 1:
+                pred = pred[:, 0]
+            if gt_t.ndim == 2 and gt_t.shape[1] == 1:
+                gt_t = gt_t[:, 0]
+        else:
+            gt_t = gt_t.squeeze()
+        gt_t = gt_t.int()
 
         if task == "multiclass":
             metric = Accuracy(task=task, num_classes=num_classes)
