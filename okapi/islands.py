@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Callable, Iterable, List, Sequence, Tuple, Type, Union
+from typing import Any, Callable, Iterable, List, Sequence, Tuple, Type, Union
 
 import numpy as np
 
 import okapi.lib_types as lib_types
 from okapi.fitness import average_precision_fitness
+from okapi.globals import _INHERIT_GLOBAL, _passthrough
+from okapi.globals import postprocessing_function as _global_postprocessor
 from okapi.node import OperatorNode, ValueNode
 from okapi.okapi import Okapi
 from okapi.operators import (
@@ -124,7 +126,7 @@ class HeterogeneousIslandOkapi:
         objectives: Sequence[Callable[[float, float], bool]] = (maximize,),
         backend: Union[str, None] = None,
         seed: int = 0,
-        postprocessing_function=None,
+        postprocessing_function: Any = _INHERIT_GLOBAL,
         mutation_strength: float = 0.1,
         max_depth: int | None = None,
         max_nodes: int | None = 25,
@@ -145,6 +147,14 @@ class HeterogeneousIslandOkapi:
         self.minimize_complexity = minimize_complexity
         self.complexity_mode = complexity_mode
         self.objectives = tuple(objectives)
+        # Resolve once so explicit None always binds identity passthrough on every island,
+        # while omitting the argument snapshots the current global postprocessor.
+        if postprocessing_function is _INHERIT_GLOBAL:
+            resolved_pf: Callable = _global_postprocessor._postprocessing_function
+        elif postprocessing_function is None:
+            resolved_pf = _passthrough
+        else:
+            resolved_pf = postprocessing_function
         # Okapi seeds one singleton tree per model; cap initial population_size to distinct model count
         # before diverse island seeding appends shallow multi-model trees alongside those singletons.
         n_available = _count_distinct_models(preds_source)
@@ -164,7 +174,7 @@ class HeterogeneousIslandOkapi:
                 allowed_ops=ops,
                 backend=backend,
                 seed=seed + 1009 * idx,
-                postprocessing_function=postprocessing_function,
+                postprocessing_function=resolved_pf,
                 mutation_strength=mutation_strength,
                 max_depth=max_depth,
                 max_nodes=max_nodes,

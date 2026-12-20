@@ -625,3 +625,151 @@ def test_o5_full_precision_fitness_preserves_better_candidate(tmp_path):
     )
     eng_round.train(1)
     assert all(t.nodes_count == 1 for t in eng_round.pareto_trees)
+
+
+def test_tree_evaluation_recalculate_and_predict_consistent_before_and_after_reload(tmp_path):
+    """Round 2 #1: evaluation, recalculate, predict, and reload all agree under bound context."""
+    from okapi.functions import set_multiclass_postprocessing
+    from okapi.globals import _passthrough
+    from okapi.node import MinNode
+    from okapi.tree import Tree
+
+    prev_pf = postprocessing_function._postprocessing_function
+    try:
+        set_postprocessing_function(_passthrough)
+        d = tmp_path / "mc_zero"
+        d.mkdir()
+        a = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+        b = np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+        np.save(d / "m0.npy", a)
+        np.save(d / "m1.npy", b)
+
+        root = ValueNode(None, a, "m0.npy")
+        root.add_child(MinNode([ValueNode(None, b, "m1.npy")]))
+        tree = Tree.create_tree_from_root(root, backend_name="numpy", postprocessing_fn=scale_vector_to_sum_1)
+
+        expected = np.full((2, 3), 1.0 / 3.0)
+        np.testing.assert_allclose(tree.predict(), expected, atol=1e-12)
+        np.testing.assert_allclose(tree.recalculate(), expected, atol=1e-12)
+        np.testing.assert_allclose(tree.predict(), expected, atol=1e-12)
+        np.testing.assert_allclose(tree.evaluation, expected, atol=1e-12)
+        np.testing.assert_allclose(tree.predict(), expected, atol=1e-12)
+
+        # Even if the global postprocessor switches to multiclass or passthrough, saved/reloaded matches.
+        arch = tmp_path / "nested" / "min_tree.pkl"
+        tree.save_tree_architecture(arch)
+        set_multiclass_postprocessing()
+        set_postprocessing_function(_passthrough)
+
+        loaded, _ = Tree.load_tree(arch, d)
+        np.testing.assert_allclose(loaded.evaluation, expected, atol=1e-12)
+        np.testing.assert_allclose(loaded.recalculate(), expected, atol=1e-12)
+        np.testing.assert_allclose(loaded.predict(), expected, atol=1e-12)
+        np.testing.assert_allclose(loaded.do_pred_on_another_tensors(preds_directory=d), expected, atol=1e-12)
+    finally:
+        set_postprocessing_function(prev_pf)
+
+
+def test_explicit_none_postprocessing_ignores_global_multiclass(tmp_path):
+    """Round 2 #2: explicit postprocessing_function=None binds passthrough instead of global."""
+    from okapi.functions import set_multiclass_postprocessing
+
+    prev_pf = postprocessing_function._postprocessing_function
+    try:
+        d = tmp_path / "bin_iso"
+        d.mkdir()
+        y = np.array([0, 1, 0, 1, 0, 1, 0, 1])
+        m0 = np.array([[0.2], [0.8], [0.3], [0.7], [0.1], [0.9], [0.25], [0.75]])
+        m1 = np.array([[0.4], [0.6], [0.2], [0.8], [0.3], [0.7], [0.45], [0.55]])
+        np.save(d / "m0.npy", m0)
+        np.save(d / "m1.npy", m1)
+        gt = tmp_path / "gt.npy"
+        np.save(gt, y)
+
+        set_multiclass_postprocessing()
+        eng_single = Okapi(
+            preds_source=d,
+            gt_path=gt,
+            population_size=2,
+            population_multiplier=1,
+            tournament_size=2,
+            allowed_ops=(MEAN,),
+            objective_functions=(_brier_obj,),
+            objectives=(maximize,),
+            backend="numpy",
+            postprocessing_function=None,
+            seed=0,
+            show_progress=False,
+        )
+        eng_single.train(1)
+        for t in eng_single.pareto_trees:
+            pred = np.asarray(t.predict())
+            assert not np.allclose(pred, 1.0)
+
+        eng_islands = HeterogeneousIslandOkapi(
+            preds_source=d,
+            gt_path=gt,
+            population_size=2,
+            population_multiplier=1,
+            tournament_size=2,
+            palettes=((MEAN,),),
+            objective_functions=(_brier_obj,),
+            objectives=(maximize,),
+            backend="numpy",
+            postprocessing_function=None,
+            seed=0,
+            n_seeds_per_island=2,
+        )
+        eng_islands.train(1)
+        best, _ = eng_islands.select_pareto_tree()
+        assert not np.allclose(np.asarray(best.predict()), 1.0)
+        assert postprocessing_function._postprocessing_function is scale_vector_to_sum_1
+    finally:
+        set_postprocessing_function(prev_pf)
+
+
+def test_2d_column_vector_float_labels_rejected(tmp_path):
+    """Round 2 #3: fractional labels in (N,), (N, 1), or transposed (1, N) shapes are rejected."""
+    from okapi.fitness import average_precision_fitness
+
+    d = tmp_path / "bad_labels"
+    d.mkdir()
+    np.save(d / "m0.npy", np.array([[0.1], [0.4], [0.7], [0.9]]))
+    np.save(d / "m1.npy", np.array([[0.2], [0.5], [0.6], [0.8]]))
+
+    for name, arr in (
+        ("1d", np.array([0.0, 0.5, 1.0, 1.0])),
+        ("col", np.array([[0.0], [0.5], [1.0], [1.0]])),
+        ("row", np.array([[0.0, 0.5, 1.0, 1.0]])),
+    ):
+        gt = tmp_path / f"gt_{name}.npy"
+        np.save(gt, arr)
+        with pytest.raises(ValueError, match="integer class indices"):
+            Okapi(
+                preds_source=d,
+                gt_path=gt,
+                population_size=2,
+                population_multiplier=1,
+                tournament_size=2,
+                backend="numpy",
+                seed=0,
+                show_progress=False,
+            )
+        with pytest.raises(ValueError, match="integer class indices"):
+            HeterogeneousIslandOkapi(
+                preds_source=d,
+                gt_path=gt,
+                population_size=2,
+                population_multiplier=1,
+                tournament_size=2,
+                backend="numpy",
+                seed=0,
+            )
+
+    pytest.importorskip("torch")
+    with pytest.raises(ValueError, match="integer class indices"):
+        average_precision_fitness(
+            np.array([[0.1], [0.4], [0.7], [0.9]]),
+            np.array([[0.0], [0.5], [1.0], [1.0]]),
+            task="binary",
+        )

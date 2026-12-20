@@ -13,6 +13,10 @@ DEVICE = os.environ.get("DEVICE", None)
 logger.debug(f"Using device: {DEVICE if DEVICE else 'default'}")
 
 
+# Sentinel distinguishing omitted postprocessing_function from explicit None (passthrough)
+_INHERIT_GLOBAL = object()
+
+
 # ---- Postprocessing functions ----
 def _passthrough(x):
     """Default postprocessing function that simply returns the input unchanged.
@@ -24,6 +28,9 @@ def _passthrough(x):
         The unchanged input tensor.
     """
     return x
+
+
+passthrough = _passthrough
 
 
 def _builtin_postprocessor_name(func: Callable | None) -> str | None:

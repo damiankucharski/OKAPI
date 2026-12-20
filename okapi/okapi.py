@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import Callable, Iterable, List, Sequence, Type, Union
+from typing import Any, Callable, Iterable, List, Sequence, Type, Union
 
 import numpy as np
 import numpy.typing as npt
@@ -12,13 +12,15 @@ from okapi.backend.backend import Backend
 from okapi.callback import Callback
 from okapi.crossover import crossover, tournament_selection_indexes
 from okapi.fitness import average_precision_fitness
-from okapi.globals import BACKEND as B
 from okapi.globals import (
+    _INHERIT_GLOBAL,
     DEVICE,
+    _passthrough,
     current_backend_name,
     evaluation_context,
     normalize_backend_name,
 )
+from okapi.globals import BACKEND as B
 from okapi.globals import (
     postprocessing_function as _global_postprocessor,
 )
@@ -72,7 +74,7 @@ class Okapi:
         callbacks: Iterable[Callback] = tuple(),
         backend: Union[str, None] = None,
         seed: int = 0,
-        postprocessing_function: Callable | None = None,
+        postprocessing_function: Any = _INHERIT_GLOBAL,
         mutation_strength: float = 0.1,
         max_depth: int | None = None,
         max_nodes: int | None = None,
@@ -98,7 +100,9 @@ class Okapi:
             backend: Optional backend name ('numpy', 'torch', or 'pytorch').
             seed: Random seed for reproducibility.
             postprocessing_function: Optional callable applied after each OperatorNode
-                (scoped to this engine and its trees without mutating globals).
+                (scoped to this engine and its trees without mutating globals). Passing
+                ``None`` explicitly binds identity passthrough and ignores any global
+                postprocessor; omitting it snapshots the current global postprocessor.
             mutation_strength: Magnitude of parameter mutations (default 0.1).
             max_depth: Optional hard cap on tree depth (levels; root = 1).
             max_nodes: Optional hard cap on total node count.
@@ -118,9 +122,13 @@ class Okapi:
             np.random.seed(seed)
         # Snapshot the postprocessor at construction time without mutating global state
         # permanently, so other engines and their fitted trees stay isolated (O1).
-        self._postprocessing_fn: Callable = (
-            postprocessing_function if postprocessing_function is not None else _global_postprocessor._postprocessing_function
-        )
+        # Explicit ``None`` binds identity passthrough rather than inheriting a stale global.
+        if postprocessing_function is _INHERIT_GLOBAL:
+            self._postprocessing_fn: Callable = _global_postprocessor._postprocessing_function
+        elif postprocessing_function is None:
+            self._postprocessing_fn = _passthrough
+        else:
+            self._postprocessing_fn = postprocessing_function
 
         self.population_size = population_size
         self.population_multiplier = population_multiplier
@@ -623,26 +631,36 @@ class Okapi:
         logger.debug(f"All prediction tensors have shape: {pred_shape}")
         logger.debug(f"Ground truth tensor has shape: {gt_shape}")
 
+        if not pred_shape or pred_shape[0] <= 0 or gt_arr.size == 0:
+            raise ValueError("Prediction and ground truth tensors must be nonempty")
+
         if gt_shape != pred_shape:
             # Classification labels may be 1D (N,) or (N, 1), but sample count must always match.
             if len(pred_shape) >= 2 and (len(gt_shape) == 1 or (len(gt_shape) == len(pred_shape) and gt_shape[-1] == 1)):
                 if gt_shape[0] != pred_shape[0]:
                     raise ValueError(f"Ground truth sample count ({gt_shape[0]}) does not match prediction sample count ({pred_shape[0]})")
-                if len(pred_shape) == 2:
-                    n_classes = 2 if pred_shape[1] == 1 else pred_shape[1]
-                    y_flat = gt_arr.ravel()
-                    if np.issubdtype(y_flat.dtype, np.floating) and not np.all(np.equal(y_flat, np.floor(y_flat))):
-                        raise ValueError("Classification labels must be integer class indices")
-                    y_int = y_flat.astype(np.int64)
-                    if np.any((y_int < 0) | (y_int >= n_classes)):
-                        raise ValueError(f"Labels must lie in [0, {n_classes - 1}], got min={y_int.min()}, max={y_int.max()}")
             elif fix_swapped and (pred_shape == gt_shape[::-1]) and (len(pred_shape) == 2):
                 logger.warning(f"Ground truth tensor dimensions appear to be swapped. Reshaping from {gt_shape} to {pred_shape}")
                 self.gt_tensor = B.reshape(self.gt_tensor, pred_shape)
+                gt_arr = np.asarray(B.to_numpy(self.gt_tensor))
+                gt_shape = B.shape(self.gt_tensor)
                 logger.info("Tensor shapes fixed successfully")
             else:
                 logger.error(f"Ground truth tensor shape {gt_shape} incompatible with prediction tensor shape {pred_shape}")
                 raise ValueError(f"Ground truth tensor has incompatible shape: {gt_shape} vs {pred_shape}")
+
+        # Validate classification labels unconditionally after shape reconciliation,
+        # including when gt_shape == pred_shape == (N, 1).
+        if len(pred_shape) == 2 and (len(gt_shape) == 1 or (len(gt_shape) == 2 and gt_shape[1] == 1)):
+            if gt_shape[0] != pred_shape[0]:
+                raise ValueError(f"Ground truth sample count ({gt_shape[0]}) does not match prediction sample count ({pred_shape[0]})")
+            n_classes = 2 if pred_shape[1] == 1 else pred_shape[1]
+            y_flat = gt_arr.ravel()
+            if np.issubdtype(y_flat.dtype, np.floating) and not np.all(np.equal(y_flat, np.floor(y_flat))):
+                raise ValueError("Classification labels must be integer class indices")
+            y_int = y_flat.astype(np.int64)
+            if np.any((y_int < 0) | (y_int >= n_classes)):
+                raise ValueError(f"Labels must lie in [0, {n_classes - 1}], got min={y_int.min()}, max={y_int.max()}")
 
         logger.info("Input validation successful")
 

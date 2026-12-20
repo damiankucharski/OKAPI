@@ -65,6 +65,7 @@ class Tree:
         self._backend_name = backend_name
         self._postprocessing_fn = postprocessing_fn
         self._postprocessing_name = _builtin_postprocessor_name(postprocessing_fn)
+        self._clean_evals()
         return self
 
     def _eval_context_args(self) -> tuple[str | None, Callable | None]:
@@ -128,7 +129,11 @@ class Tree:
         """
         # WARNING: This may not make sense for cases other than binary classification (Squeezing)
         # return B.squeeze(self.root.evaluation if self.root.evaluation is not None else self.root.calculate())
-        return self.root.evaluation if self.root.evaluation is not None else self.root.calculate()
+        if self.root.evaluation is not None:
+            return self.root.evaluation
+        backend_name, pf = self._eval_context_args()
+        with evaluation_context(backend_name, pf):
+            return self.root.calculate()
 
     @property
     def nodes_count(self) -> int:
@@ -250,6 +255,7 @@ class Tree:
         # Scoped eager-free: free per-node .evaluation caches as each parent op
         # consumes them. try/finally so .calculate() elsewhere keeps the "caches
         # remain after eval" behavior used by tests and debugging.
+        self._clean_evals()
         prev_flag = Node._EAGER_FREE_EVALS
         Node._EAGER_FREE_EVALS = True
         try:
