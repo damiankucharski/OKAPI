@@ -3,22 +3,31 @@ from __future__ import annotations
 from functools import partial
 from typing import TYPE_CHECKING, Literal
 
-from okapi.globals import BACKEND as B
+from okapi.globals import to_numpy
 from okapi.lib_types import Tensor
 from okapi.tree import Tree
 
 if TYPE_CHECKING:
     import torch
 
+_TORCH_INSTALL_MSG = "PyTorch and torchmetrics are required for this fitness metric. Install optional dependencies with `pip install okapi[torch]`."
+
 
 def _require_torch():
     try:
         import torch
     except ImportError as exc:
-        raise ImportError(
-            "PyTorch and torchmetrics are required for this fitness metric. Install optional dependencies with `pip install okapi[torch]`."
-        ) from exc
+        raise ImportError(_TORCH_INSTALL_MSG) from exc
     return torch
+
+
+def _require_torchmetrics_metric(name: str):
+    torch = _require_torch()
+    try:
+        from torchmetrics import classification
+    except ImportError as exc:
+        raise ImportError(_TORCH_INSTALL_MSG) from exc
+    return torch, getattr(classification, name)
 
 
 def _infer_num_classes(gt: torch.Tensor, task: str) -> int:
@@ -49,6 +58,27 @@ def _validate_classification_gt(gt: torch.Tensor) -> None:
         raise ValueError("Classification labels must be finite")
     if gt.is_floating_point() and not torch.all(gt == torch.floor(gt)):
         raise ValueError("Classification labels must be integer class indices")
+    if torch.any(gt < 0):
+        raise ValueError("Classification labels must be nonnegative integer class indices")
+
+
+def _prepare_metric_inputs(pred: torch.Tensor, gt_t: torch.Tensor, task: str) -> tuple[torch.Tensor, torch.Tensor]:
+    """Normalize prediction/label axes without collapsing the batch axis for N=1."""
+    if task == "binary":
+        if pred.ndim == 2:
+            if pred.shape[1] == 2:
+                pred = pred[:, 1]
+            elif pred.shape[1] == 1:
+                pred = pred[:, 0]
+        if gt_t.ndim == 2 and gt_t.shape[1] == 1:
+            gt_t = gt_t[:, 0]
+    elif task == "multiclass":
+        if gt_t.ndim == 2 and gt_t.shape[1] == 1:
+            gt_t = gt_t[:, 0]
+        elif gt_t.ndim > 1 and gt_t.shape[-1] == 1:
+            gt_t = gt_t.squeeze(-1)
+    # For multilabel, keep 2D (N, C) intact so single-row batches remain 2D.
+    return pred, gt_t.int()
 
 
 def average_precision_fitness(tree_or_prediction: Tree | Tensor, gt: Tensor, task: Literal["binary", "multiclass", "multilabel"] = "binary") -> float:
@@ -62,28 +92,22 @@ def average_precision_fitness(tree_or_prediction: Tree | Tensor, gt: Tensor, tas
     Returns:
         Average Precision score as a float between 0 and 1 (higher is better).
     """
-    torch = _require_torch()
-    from torchmetrics.classification import AveragePrecision
+    torch, AveragePrecision = _require_torchmetrics_metric("AveragePrecision")
 
     with torch.no_grad():
         evaluation = tree_or_prediction.predict() if isinstance(tree_or_prediction, Tree) else tree_or_prediction
-        pred = evaluation if isinstance(evaluation, torch.Tensor) else torch.tensor(B.to_numpy(evaluation))
-        gt_t = gt if isinstance(gt, torch.Tensor) else torch.tensor(B.to_numpy(gt))
+        pred = evaluation if isinstance(evaluation, torch.Tensor) else torch.tensor(to_numpy(evaluation))
+        gt_t = gt if isinstance(gt, torch.Tensor) else torch.tensor(to_numpy(gt))
         _validate_classification_gt(gt_t)
 
         num_classes = _infer_num_classes(gt_t, task)
-        gt_t = gt_t.squeeze().int()
+        pred, gt_t = _prepare_metric_inputs(pred, gt_t, task)
 
         if task == "multiclass":
             metric = AveragePrecision(task=task, num_classes=num_classes)
         elif task == "multilabel":
             metric = AveragePrecision(task=task, num_labels=num_classes)
         else:
-            if pred.dim() > 1:
-                if pred.shape[1] == 2:
-                    pred = pred[:, 1]
-                elif pred.shape[1] == 1:
-                    pred = pred.squeeze()
             metric = AveragePrecision(task=task)
 
         return metric(pred, gt_t).item()
@@ -100,17 +124,16 @@ def roc_auc_score_fitness(tree_or_prediction: Tree | Tensor, gt: Tensor, task: L
     Returns:
         ROC AUC score as a float between 0 and 1 (higher is better).
     """
-    torch = _require_torch()
-    from torchmetrics.classification import AUROC
+    torch, AUROC = _require_torchmetrics_metric("AUROC")
 
     with torch.no_grad():
         evaluation = tree_or_prediction.predict() if isinstance(tree_or_prediction, Tree) else tree_or_prediction
-        pred = evaluation if isinstance(evaluation, torch.Tensor) else torch.tensor(B.to_numpy(evaluation))
-        gt_t = gt if isinstance(gt, torch.Tensor) else torch.tensor(B.to_numpy(gt))
+        pred = evaluation if isinstance(evaluation, torch.Tensor) else torch.tensor(to_numpy(evaluation))
+        gt_t = gt if isinstance(gt, torch.Tensor) else torch.tensor(to_numpy(gt))
         _validate_classification_gt(gt_t)
 
         num_classes = _infer_num_classes(gt_t, task)
-        gt_t = gt_t.squeeze().int()
+        pred, gt_t = _prepare_metric_inputs(pred, gt_t, task)
 
         if task == "multiclass":
             metric = AUROC(task=task, num_classes=num_classes)
@@ -133,25 +156,16 @@ def accuracy_fitness(tree_or_prediction: Tree | Tensor, gt: Tensor, task: Litera
     Returns:
         Accuracy score as a float between 0 and 1 (higher is better).
     """
-    torch = _require_torch()
-    from torchmetrics.classification import Accuracy
+    torch, Accuracy = _require_torchmetrics_metric("Accuracy")
 
     with torch.no_grad():
         evaluation = tree_or_prediction.predict() if isinstance(tree_or_prediction, Tree) else tree_or_prediction
-        pred = evaluation if isinstance(evaluation, torch.Tensor) else torch.tensor(B.to_numpy(evaluation))
-        gt_t = gt if isinstance(gt, torch.Tensor) else torch.tensor(B.to_numpy(gt))
+        pred = evaluation if isinstance(evaluation, torch.Tensor) else torch.tensor(to_numpy(evaluation))
+        gt_t = gt if isinstance(gt, torch.Tensor) else torch.tensor(to_numpy(gt))
         _validate_classification_gt(gt_t)
 
         num_classes = _infer_num_classes(gt_t, task)
-        if task == "binary" and pred.ndim <= 2 and gt_t.ndim <= 2:
-            # Remove only the class axis. A single observation still needs a batch axis.
-            if pred.ndim == 2 and pred.shape[1] == 1:
-                pred = pred[:, 0]
-            if gt_t.ndim == 2 and gt_t.shape[1] == 1:
-                gt_t = gt_t[:, 0]
-        else:
-            gt_t = gt_t.squeeze()
-        gt_t = gt_t.int()
+        pred, gt_t = _prepare_metric_inputs(pred, gt_t, task)
 
         if task == "multiclass":
             metric = Accuracy(task=task, num_classes=num_classes)

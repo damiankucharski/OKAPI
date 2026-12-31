@@ -6,9 +6,13 @@ from typing import Callable, Sequence, Tuple
 
 import numpy as np
 
-from okapi.globals import BACKEND as B
+from okapi.globals import to_numpy
 from okapi.lib_types import Tensor
 from okapi.tree import Tree
+
+
+class _InvalidPredictionError(ValueError):
+    """Raised when a candidate tree outputs invalid probabilities (nonfinite or out-of-range)."""
 
 
 def _validate_labels(y_raw: np.ndarray, n_samples: int, n_classes: int) -> np.ndarray:
@@ -36,9 +40,9 @@ def row_brier_loss(prediction, gt) -> np.ndarray:
         ValueError: If predictions are nonfinite, binary probabilities are outside
             [0, 1], shapes disagree, or labels are out of range.
     """
-    p = np.asarray(B.to_numpy(prediction), dtype=np.float64)
+    p = np.asarray(to_numpy(prediction), dtype=np.float64)
     if not np.all(np.isfinite(p)):
-        raise ValueError("Predictions contain nonfinite values (NaN or Inf)")
+        raise _InvalidPredictionError("Predictions contain nonfinite values (NaN or Inf)")
     if p.ndim == 1:
         p = p[:, None]
     if p.ndim != 2:
@@ -47,17 +51,17 @@ def row_brier_loss(prediction, gt) -> np.ndarray:
         raise ValueError("Predictions must be nonempty")
     n_samples = p.shape[0]
     n_classes = 2 if p.shape[1] == 1 else p.shape[1]
-    y = _validate_labels(np.asarray(B.to_numpy(gt)), n_samples, n_classes)
+    y = _validate_labels(np.asarray(to_numpy(gt)), n_samples, n_classes)
 
     if p.shape[1] == 1:
         # Allow roundoff at the endpoints, but never reward invalid scores as perfect predictions.
         if np.any((p < -1e-12) | (p > 1.0 + 1e-12)):
-            raise ValueError("Binary probabilities must lie in [0, 1]")
+            raise _InvalidPredictionError("Binary probabilities must lie in [0, 1]")
         pos = np.clip(p[:, 0], 0.0, 1.0)
         return 2.0 * (pos - y) ** 2
 
     if np.any(p < -1e-12):
-        raise ValueError("Multiclass predictions must be nonnegative")
+        raise _InvalidPredictionError("Multiclass predictions must be nonnegative")
     p = np.maximum(p, 0.0)
     p_sum = p.sum(axis=1, keepdims=True)
     # Match scale_vector_to_sum_1: map finite zero-mass rows to uniform 1/C.
@@ -72,11 +76,9 @@ def _distinct_models(tree: Tree) -> int:
 
 
 def _expected_sample_count(gt) -> int:
-    y = np.asarray(B.to_numpy(gt))
-    if y.ndim == 1:
-        return int(y.shape[0])
-    if y.ndim == 2 and y.shape[1] == 1:
-        return int(y.shape[0])
+    y = to_numpy(gt)
+    if y.ndim == 0 or y.shape[0] <= 0:
+        raise ValueError(f"Ground truth tensor must be at least 1D and nonempty, got shape {y.shape}")
     return int(y.shape[0])
 
 
@@ -115,11 +117,18 @@ def select_pareto_1se(
 
     for idx, tree in enumerate(trees):
         pred = tree.predict(clear_cache=True)
-        pred_arr = np.asarray(B.to_numpy(pred), dtype=np.float64)
+        pred_arr = np.asarray(to_numpy(pred), dtype=np.float64)
         if not np.all(np.isfinite(pred_arr)):
             rejected_errors.append(f"candidate {idx}: nonfinite predictions")
             continue
-        loss_arr = np.asarray(loss_fn(pred, gt), dtype=np.float64)
+        if row_loss_fn is None:
+            try:
+                loss_arr = np.asarray(loss_fn(pred, gt), dtype=np.float64)
+            except _InvalidPredictionError as exc:
+                rejected_errors.append(f"candidate {idx}: {exc}")
+                continue
+        else:
+            loss_arr = np.asarray(loss_fn(pred, gt), dtype=np.float64)
         if loss_arr.ndim != 1 or len(loss_arr) != expected_n or not np.all(np.isfinite(loss_arr)):
             raise ValueError(
                 f"row_loss_fn must return a finite 1D array of length {expected_n}, "

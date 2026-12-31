@@ -8,7 +8,6 @@ import tqdm
 from loguru import logger
 
 import okapi.lib_types as lib_types
-from okapi.backend.backend import Backend
 from okapi.callback import Callback
 from okapi.crossover import crossover, tournament_selection_indexes
 from okapi.fitness import average_precision_fitness
@@ -115,7 +114,6 @@ class Okapi:
         """
         if backend is not None:
             self.backend_name = normalize_backend_name(backend)
-            Backend.set_backend(self.backend_name)
         else:
             self.backend_name = current_backend_name()
         if seed is not None:
@@ -472,11 +470,12 @@ class Okapi:
             fit_row = self._format_fitness(self._calculate_fitnesses([polished], max_evals=1))
         self.population = self.population + [polished]
         self.fitnesses = np.vstack([self.fitnesses, fit_row])
+        target_size = min(self.population_size, len(self.population))
         self.population, self.fitnesses = choose_pareto_then_proximity(
             self.population,
             self.fitnesses,
             self.objectives,
-            self.population_size,
+            target_size,
             self.minimize_node_count,
             complexity_mode=self.complexity_mode,
         )
@@ -645,11 +644,14 @@ class Okapi:
                 raise ValueError(f"Ground truth tensor has incompatible shape: {gt_shape} vs {pred_shape}")
 
         # Validate classification labels unconditionally after shape reconciliation,
-        # including when gt_shape == pred_shape == (N, 1).
-        if len(pred_shape) == 2 and (len(gt_shape) == 1 or (len(gt_shape) == 2 and gt_shape[1] == 1)):
+        # including when gt_shape == pred_shape == (N, 1) or both are 1D (N,).
+        is_binary_or_mc_labels = (len(pred_shape) == 2 and (len(gt_shape) == 1 or (len(gt_shape) == 2 and gt_shape[1] == 1))) or (
+            len(pred_shape) == 1 and len(gt_shape) == 1
+        )
+        if is_binary_or_mc_labels:
             if gt_shape[0] != pred_shape[0]:
                 raise ValueError(f"Ground truth sample count ({gt_shape[0]}) does not match prediction sample count ({pred_shape[0]})")
-            n_classes = 2 if pred_shape[1] == 1 else pred_shape[1]
+            n_classes = 2 if (len(pred_shape) == 1 or pred_shape[1] == 1) else pred_shape[1]
             y_flat = gt_arr.ravel()
             if np.issubdtype(y_flat.dtype, np.floating) and not np.all(np.equal(y_flat, np.floor(y_flat))):
                 raise ValueError("Classification labels must be integer class indices")

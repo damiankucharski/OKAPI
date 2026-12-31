@@ -1,3 +1,4 @@
+import numpy as np
 import torch
 from loguru import logger
 
@@ -45,7 +46,9 @@ class PyTorchBackend(BackendInterface):
 
     @staticmethod
     def to_numpy(x):
-        return x.detach().cpu().numpy()
+        if isinstance(x, torch.Tensor):
+            return x.detach().cpu().numpy()
+        return np.asarray(x)
 
     @staticmethod
     def clip(x, min, max):

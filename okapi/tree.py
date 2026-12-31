@@ -9,6 +9,7 @@ from okapi.globals import (
     DEVICE,
     _builtin_postprocessor_name,
     evaluation_context,
+    normalize_backend_name,
     resolve_postprocessor,
 )
 from okapi.lib_types import Tensor
@@ -54,15 +55,17 @@ class Tree:
 
         self.nodes: dict[str, list] = {"value_nodes": [], "op_nodes": []}
         self.mutation_chance = mutation_chance
-        self._backend_name: str | None = backend_name
+        self._backend_name: str | None = normalize_backend_name(backend_name) if backend_name is not None else None
         self._postprocessing_fn: Callable | None = postprocessing_fn
         self._postprocessing_name: str | None = _builtin_postprocessor_name(postprocessing_fn)
         self.update_nodes()
+        if backend_name is not None or postprocessing_fn is not None:
+            self._clean_evals()
         logger.trace(f"Tree initialized with {len(self.nodes['value_nodes'])} value nodes and {len(self.nodes['op_nodes'])} operator nodes")
 
     def set_eval_context(self, backend_name: str | None = None, postprocessing_fn: Callable | None = None) -> "Tree":
         """Bind a per-tree backend and postprocessor so later calls are isolated from globals."""
-        self._backend_name = backend_name
+        self._backend_name = normalize_backend_name(backend_name) if backend_name is not None else None
         self._postprocessing_fn = postprocessing_fn
         self._postprocessing_name = _builtin_postprocessor_name(postprocessing_fn)
         self._clean_evals()
@@ -495,11 +498,18 @@ class Tree:
         copy_tree._clean_values_and_evals()
         # Built-in postprocessors reload by name; drop callable refs so custom lambdas
         # never break pickling (callers pass custom callables back at load time).
-        pf_name = _builtin_postprocessor_name(getattr(copy_tree, "_postprocessing_fn", None))
+        raw_pf = getattr(copy_tree, "_postprocessing_fn", None)
+        pf_name = _builtin_postprocessor_name(raw_pf)
         if pf_name is not None:
             copy_tree._postprocessing_name = pf_name
             copy_tree._postprocessing_fn = None
         else:
+            if raw_pf is not None:
+                logger.warning(
+                    "Custom postprocessing function {!r} is not serialized; pass postprocessing_function to "
+                    "Tree.load_tree_architecture() or Tree.load_tree() when reloading.",
+                    raw_pf,
+                )
             copy_tree._postprocessing_name = None
             copy_tree._postprocessing_fn = None
 

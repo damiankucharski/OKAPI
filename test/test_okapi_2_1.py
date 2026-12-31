@@ -829,3 +829,217 @@ def test_2d_column_vector_float_labels_rejected(tmp_path):
             np.array([0.0, 0.5, 1.0, 1.0]),
             task="binary",
         )
+
+
+def test_o1_cross_backend_isolation_and_torch_zero_mass(tmp_path):
+    """O1 + O2: Creating a torch engine must not mutate global backend; torch MIN zero-mass matches Brier."""
+    torch = pytest.importorskip("torch")
+    from okapi.operators import MIN
+
+    set_backend("numpy")
+    prev_backend = Backend.get_backend()
+
+    dir_np = tmp_path / "np_eng"
+    dir_np.mkdir()
+    np.save(dir_np / "m0.npy", np.array([[0.2], [0.6]]))
+    np.save(dir_np / "m1.npy", np.array([[0.4], [0.8]]))
+    gt_np = tmp_path / "gt_np.npy"
+    y_np = np.array([0, 1])
+    np.save(gt_np, y_np)
+
+    eng_np = HeterogeneousIslandOkapi(
+        dir_np,
+        gt_np,
+        backend="numpy",
+        seed=0,
+        palettes=((MEAN,),),
+        objective_functions=(_brier_obj,),
+    )
+    np_tree = next(t for t in eng_np.islands[0].population if t.op_nodes)
+    before = np.asarray(np_tree.predict(clear_cache=True)).copy()
+    np.testing.assert_allclose(before.ravel(), [0.3, 0.7], atol=1e-12)
+
+    dir_pt = tmp_path / "pt_eng"
+    dir_pt.mkdir()
+    y_pt = np.arange(30) % 3
+    for i in (1, 2):
+        torch.save(torch.tensor(np.eye(3)[(y_pt + i) % 3], dtype=torch.float64), dir_pt / f"m{i}.pt")
+    gt_pt = tmp_path / "gt_pt.pt"
+    torch.save(torch.tensor(y_pt, dtype=torch.int64), gt_pt)
+
+    eng_pt = HeterogeneousIslandOkapi(
+        dir_pt,
+        gt_pt,
+        backend="torch",
+        seed=0,
+        palettes=((MIN,),),
+        objective_functions=(_brier_obj,),
+        postprocessing_function=scale_vector_to_sum_1,
+    )
+    # Global backend must stay untouched.
+    assert Backend.get_backend() is prev_backend
+
+    # NumPy tree prediction and direct select_pareto_1se still work under unchanged backend.
+    after = np.asarray(np_tree.predict(clear_cache=True))
+    np.testing.assert_allclose(after, before, atol=1e-12)
+    _, np_diag = select_pareto_1se([np_tree], y_np)
+    assert np.isfinite(np_diag["chosen_mean_loss"])
+
+    # End-to-end torch engine with disjoint one-hot MIN produces finite uniform probabilities.
+    eng_pt.train(1)
+    assert Backend.get_backend() is prev_backend
+    selected, info = eng_pt.select_pareto_tree()
+    preds = selected.predict(clear_cache=True).detach().cpu().numpy()
+    assert np.all(np.isfinite(preds))
+    assert np.all(preds >= 0.0)
+    np.testing.assert_allclose(preds.sum(axis=1), 1.0, atol=1e-12)
+    recomputed = float(row_brier_loss(preds, y_pt).mean())
+    np.testing.assert_allclose(info["chosen_mean_loss"], recomputed, atol=1e-12)
+
+    # Direct select_pareto_1se works on torch trees even when global backend is numpy.
+    _, pt_diag = select_pareto_1se([selected], torch.tensor(y_pt, dtype=torch.int64))
+    np.testing.assert_allclose(pt_diag["chosen_mean_loss"], recomputed, atol=1e-12)
+
+
+def test_o2_select_pareto_1se_rejects_out_of_range_candidate_and_keeps_valid():
+    """O2: Finite out-of-range predictions reject only that candidate, while bad gt still raises."""
+    y_bin = np.array([0, 1])
+    bad_bin = Tree.create_tree_from_root(ValueNode(None, np.array([[0.1], [1.2]]), "bad_bin"))
+    good_bin = Tree.create_tree_from_root(ValueNode(None, np.array([[0.1], [0.9]]), "good_bin"))
+    chosen, diag = select_pareto_1se([bad_bin, good_bin], y_bin)
+    assert chosen is good_bin
+    assert diag["rejected_count"] == 1
+
+    y_mc = np.array([0, 1])
+    bad_mc = Tree.create_tree_from_root(ValueNode(None, np.array([[-0.1, 1.1, 0.0], [0.2, 0.8, 0.0]]), "bad_mc"))
+    good_mc = Tree.create_tree_from_root(ValueNode(None, np.array([[0.8, 0.2, 0.0], [0.1, 0.9, 0.0]]), "good_mc"))
+    chosen_mc, diag_mc = select_pareto_1se([bad_mc, good_mc], y_mc)
+    assert chosen_mc is good_mc
+    assert diag_mc["rejected_count"] == 1
+
+    # Invalid gt must raise immediately rather than being treated as a rejected candidate.
+    with pytest.raises(ValueError, match="Labels must lie in"):
+        select_pareto_1se([good_bin], np.array([0, 5]))
+
+
+def test_o3_1d_predictions_validate_labels(tmp_path):
+    """O3: 1D prediction arrays still enforce integer and range validation on 1D labels."""
+    d = tmp_path / "preds_1d"
+    d.mkdir()
+    np.save(d / "m0.npy", np.array([0.1, 0.4, 0.7, 0.9]))
+    np.save(d / "m1.npy", np.array([0.2, 0.5, 0.6, 0.8]))
+
+    gt_frac = tmp_path / "gt_frac.npy"
+    np.save(gt_frac, np.array([0.0, 0.5, 1.0, 1.0]))
+    with pytest.raises(ValueError, match="integer class indices"):
+        Okapi(
+            preds_source=d,
+            gt_path=gt_frac,
+            population_size=2,
+            population_multiplier=1,
+            tournament_size=2,
+            backend="numpy",
+            seed=0,
+            show_progress=False,
+        )
+
+    gt_oob = tmp_path / "gt_oob.npy"
+    np.save(gt_oob, np.array([0, 1, 2, 0]))
+    with pytest.raises(ValueError, match="Labels must lie in"):
+        Okapi(
+            preds_source=d,
+            gt_path=gt_oob,
+            population_size=2,
+            population_multiplier=1,
+            tournament_size=2,
+            backend="numpy",
+            seed=0,
+            show_progress=False,
+        )
+
+
+def test_o4_memetic_polish_with_small_population_under_tight_budget(tmp_path):
+    """O4: choose_pareto_then_proximity and _polish_pareto_elite handle len(pop) < population_size."""
+    from okapi.population import choose_pareto_then_proximity
+
+    # All candidates are Pareto-optimal (complexity vs fitness trade-off), with len(trees) < n.
+    t1 = Tree.create_tree_from_root(ValueNode(None, np.array([[0.2], [0.8]]), "m0"))
+    r2 = ValueNode(None, np.array([[0.2], [0.8]]), "m0")
+    r2.add_child(WeightedMeanNode([ValueNode(None, np.array([[0.4], [0.6]]), "m1")], weights=[0.5, 0.5]))
+    t2 = Tree.create_tree_from_root(r2)
+    fits = np.array([[0.8], [0.95]], dtype=np.float64)
+    sel_t, sel_f = choose_pareto_then_proximity([t1, t2], fits, (maximize,), n=10, minimize_node_count=True)
+    assert len(sel_t) == 2
+    assert sel_f.shape == (2, 1)
+
+    d = tmp_path / "mem_small"
+    d.mkdir()
+    y = np.array([0, 1, 0, 1, 0, 1])
+    np.save(d / "m0.npy", np.array([[0.2], [0.8], [0.3], [0.7], [0.25], [0.75]]))
+    np.save(d / "m1.npy", np.array([[0.45], [0.55], [0.4], [0.6], [0.48], [0.52]]))
+    gt = tmp_path / "gt.npy"
+    np.save(gt, y)
+
+    eng = Okapi(
+        preds_source=d,
+        gt_path=gt,
+        population_size=2,
+        population_multiplier=1,
+        tournament_size=2,
+        allowed_ops=(WeightedMeanNode,),
+        objective_functions=(_brier_obj,),
+        objectives=(maximize,),
+        backend="numpy",
+        memetic_trials=2,
+        seed=0,
+        show_progress=False,
+    )
+    # Simulate a budget-shrunk population smaller than population_size containing a parametric elite.
+    eng.population_size = 10
+    eng.population = [t2.copy()]
+    eng.population[0].set_eval_context("numpy", None)
+    eng.population[0].root.value = np.load(d / "m0.npy")
+    eng.population[0].root.children[0].children[0].value = np.load(d / "m1.npy")
+    eng.fitnesses = eng._format_fitness(eng._calculate_fitnesses(eng.population))
+    eng._polish_pareto_elite(max_evals=5)
+    assert len(eng.population) == eng.fitnesses.shape[0]
+    assert len(eng.population) <= eng.population_size
+
+
+def test_tree_init_with_context_clears_stale_cache():
+    """Tree.__init__ with explicit context clears stale cached evaluations on the root."""
+    p = np.array([[0.2, 0.8], [0.6, 0.4]])
+    root = ValueNode(None, p * 2.0, "m0")
+    root.add_child(MeanNode([ValueNode(None, p * 2.0, "m1")]))
+    # Pre-populate a stale unnormalized cache entry.
+    root.evaluation = p * 2.0
+    tree = Tree(root, backend_name="numpy", postprocessing_fn=scale_vector_to_sum_1)
+    assert tree.root.evaluation is None
+    np.testing.assert_allclose(tree.evaluation, p, atol=1e-12)
+
+
+def test_to_numpy_supports_duck_typed_and_mixed_backends():
+    """Shared to_numpy works for NumPy under PyTorch backend and duck-typed .numpy() tensors (e.g. tinygrad)."""
+    from okapi.globals import to_numpy
+
+    class _DummyLazyTensor:
+        def __init__(self, data):
+            self._data = data
+
+        def numpy(self):
+            return np.asarray(self._data, dtype=np.float64)
+
+    arr = np.array([[0.2], [0.8]])
+    set_backend("torch")
+    assert Backend.get_backend().to_numpy(arr) is arr
+    assert to_numpy(arr) is arr
+    np.testing.assert_array_equal(Backend.get_backend().to_numpy([0, 1]), np.array([0, 1]))
+    np.testing.assert_array_equal(to_numpy([0, 1]), np.array([0, 1]))
+    _, diag = select_pareto_1se([Tree.create_tree_from_root(ValueNode(None, arr, "m0"))], [0, 1])
+    assert np.isfinite(diag["chosen_mean_loss"])
+    np.testing.assert_allclose(to_numpy(_DummyLazyTensor([[0.3], [0.7]])), [[0.3], [0.7]], atol=1e-12)
+    set_backend("numpy")
+    np.testing.assert_allclose(to_numpy(_DummyLazyTensor([[0.4], [0.6]])), [[0.4], [0.6]], atol=1e-12)
+    torch = pytest.importorskip("torch")
+    t = torch.tensor([[0.1], [0.9]])
+    np.testing.assert_allclose(to_numpy(t), [[0.1], [0.9]], atol=1e-6)

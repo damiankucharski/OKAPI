@@ -4,6 +4,7 @@ import os
 from contextlib import contextmanager
 from typing import Callable, Iterator
 
+import numpy as np
 from loguru import logger
 
 from okapi.backend.backend import Backend
@@ -146,3 +147,14 @@ def get_backend() -> type:
     backend = Backend.get_backend()
     logger.debug(f"Retrieved current backend: {backend.__name__}")
     return backend
+
+
+def to_numpy(x) -> np.ndarray:
+    """Convert any supported tensor-like object to a NumPy array without relying on ambient backend."""
+    if isinstance(x, np.ndarray):
+        return x
+    if hasattr(x, "detach") and hasattr(x, "cpu") and hasattr(x, "numpy"):
+        return x.detach().cpu().numpy()
+    if hasattr(x, "numpy") and callable(x.numpy):
+        return np.asarray(x.numpy())
+    return np.asarray(BACKEND.to_numpy(x))

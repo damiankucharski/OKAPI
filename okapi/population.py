@@ -161,6 +161,7 @@ def choose_pareto_then_proximity(
     minimize_node_count=True,
     complexity_mode: str = "nodes",
 ) -> Tuple[List[Tree], np.ndarray]:
+    n = min(n, len(trees))
     logger.info(f"Selecting {n} trees using Pareto-then-sorted strategy")
 
     # Get all Pareto-optimal trees without limiting the number
@@ -196,6 +197,8 @@ def choose_pareto_then_proximity(
             non_pareto_fitnesses.append(fitnesses[i])
 
     logger.debug(f"Found {len(non_pareto_trees)} non-Pareto trees")
+    if not non_pareto_trees:
+        return all_pareto_trees, all_pareto_fitnesses
     non_pareto_fitnesses_np = np.array(non_pareto_fitnesses)
     _, sorted_indices = sort_by_optimal_point_proximity(non_pareto_fitnesses_np, objectives)
     proximity_remaining_trees = [non_pareto_trees[i] for i in sorted_indices[:remaining_slots]]
