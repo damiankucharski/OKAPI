@@ -57,7 +57,8 @@ class NumpyBackend(BackendInterface):
 
     @staticmethod
     def to_float(x):
-        return x.astype(float)
+        arr = np.asarray(x)
+        return arr if np.issubdtype(arr.dtype, np.floating) else arr.astype(np.float64)
 
     @staticmethod
     def shape(x):
@@ -103,6 +104,22 @@ class NumpyBackend(BackendInterface):
     @staticmethod
     def maximum(a, b):
         return np.maximum(a, b)
+
+    @staticmethod
+    def where(condition, x, y):
+        return np.where(condition, x, y)
+
+    @staticmethod
+    def isfinite(x):
+        return np.isfinite(x)
+
+    @staticmethod
+    def all(x, axis=None):
+        return np.all(x, axis=axis)
+
+    @staticmethod
+    def full_like(x, fill_value):
+        return np.full_like(x, fill_value)
 
     @staticmethod
     def no_grad():
