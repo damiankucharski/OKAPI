@@ -1,10 +1,19 @@
-# Core API
+# Core & Islands API
 
-This section documents the core components of OKAPI.
+Core entry points for running single-population evolution (`Okapi`), multi-island evolution (`HeterogeneousIslandOkapi`), and manipulating evolved fusion trees (`Tree`).
 
-## Okapi Class
+## `HeterogeneousIslandOkapi`
 
-The `Okapi` class is the main entry point for evolutionary model ensemble optimization.
+```python
+from okapi import HeterogeneousIslandOkapi
+```
+
+::: okapi.islands.HeterogeneousIslandOkapi
+    options:
+      show_root_heading: false
+      show_source: true
+
+## `Okapi`
 
 ```python
 from okapi import Okapi
@@ -15,9 +24,7 @@ from okapi import Okapi
       show_root_heading: false
       show_source: true
 
-## Tree Class
-
-The `Tree` class represents a computational tree structure for model ensemble composition.
+## `Tree`
 
 ```python
 from okapi.tree import Tree
