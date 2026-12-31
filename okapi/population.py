@@ -9,7 +9,7 @@ from okapi.pareto import minimize, paretoset, sort_by_optimal_point_proximity
 from okapi.tree import Tree
 
 
-def initialize_individuals(tensors_dict: Dict[str, Tensor], n: int, exclude_ids=tuple()) -> List[Tree]:
+def initialize_individuals(tensors_dict: Dict[str, Tensor], n: int, exclude_ids: Sequence[str | int] = tuple()) -> List[Tree]:
     """
     Initialize a population of individuals (trees) from a dictionary of tensors.
 
@@ -75,9 +75,9 @@ def choose_pareto(
     fitnesses: np.ndarray,
     n: int,
     objectives: Sequence[Callable[[float, float], bool]],
-    minimize_node_count=True,
+    minimize_node_count: bool = True,
     complexity_mode: str = "nodes",
-):
+) -> Tuple[List[Tree], np.ndarray]:
     """
     Select up to n trees based on Pareto optimality.
     Optimizes for:
@@ -161,6 +161,7 @@ def choose_pareto_then_proximity(
     minimize_node_count=True,
     complexity_mode: str = "nodes",
 ) -> Tuple[List[Tree], np.ndarray]:
+    n = min(n, len(trees))
     logger.info(f"Selecting {n} trees using Pareto-then-sorted strategy")
 
     # Get all Pareto-optimal trees without limiting the number
@@ -196,6 +197,8 @@ def choose_pareto_then_proximity(
             non_pareto_fitnesses.append(fitnesses[i])
 
     logger.debug(f"Found {len(non_pareto_trees)} non-Pareto trees")
+    if not non_pareto_trees:
+        return all_pareto_trees, all_pareto_fitnesses
     non_pareto_fitnesses_np = np.array(non_pareto_fitnesses)
     _, sorted_indices = sort_by_optimal_point_proximity(non_pareto_fitnesses_np, objectives)
     proximity_remaining_trees = [non_pareto_trees[i] for i in sorted_indices[:remaining_slots]]

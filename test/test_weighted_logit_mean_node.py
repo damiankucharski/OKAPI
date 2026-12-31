@@ -312,8 +312,7 @@ def test_engine_evolves_with_wlmn_without_weight_desync(tmp_path):
     for _ in range(4):
         pick = rng.choice(n_models, size=3, replace=False)
         root = ValueNode(None, models[pick[0]], ids[pick[0]])
-        kids = [ValueNode(None, models[pick[1]], ids[pick[1]]),
-                ValueNode(None, models[pick[2]], ids[pick[2]])]
+        kids = [ValueNode(None, models[pick[1]], ids[pick[1]]), ValueNode(None, models[pick[2]], ids[pick[2]])]
         root.add_child(WeightedLogitMeanNode.create_node(kids))
         ok.population.append(Tree.create_tree_from_root(root))
     ok.population_size = len(ok.population)
@@ -332,3 +331,22 @@ def test_engine_evolves_with_wlmn_without_weight_desync(tmp_path):
 
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_weighted_logit_bias_shifts_binary_output():
+    from okapi.globals import set_backend
+
+    set_backend("numpy")
+    set_postprocessing_function(lambda x: x)
+    x0 = np.full((8, 1), 0.5)
+    x1 = np.full((8, 1), 0.5)
+    root = ValueNode(None, x0, "m0")
+    child = ValueNode(None, x1, "m1")
+    node = WeightedLogitMeanNode([child], [1.0, 1.0], bias=2.0)
+    root.add_child(node)
+    tree = Tree.create_tree_from_root(root)
+    pred = tree.predict(clear_cache=True)
+    np.testing.assert_allclose(pred, 1.0 / (1.0 + np.exp(-2.0)), atol=1e-6)
+    # Copy preserves bias
+    copied = tree.copy()
+    np.testing.assert_allclose(copied.predict(clear_cache=True), pred, atol=1e-6)

@@ -126,3 +126,72 @@ class TestSelectionFunctions:
         # Should include all trees
         assert len(selected_trees) == 5
         assert len(selected_fitnesses) == 5
+
+
+def test_operator_param_count_and_dof_pareto_preserve_simpler_head():
+    from okapi.functions import scale_vector_to_sum_1
+    from okapi.globals import set_backend, set_postprocessing_function
+    from okapi.node import (
+        ClassWeightedLogitNode,
+        CloseThresholdNode,
+        LogitMeanNode,
+        MeanNode,
+        SpreadDampenedMeanNode,
+        WeightedLogitMeanNode,
+        WeightedMeanNode,
+    )
+
+    set_backend("numpy")
+    set_postprocessing_function(scale_vector_to_sum_1)
+    rng = np.random.default_rng(7)
+    n, k, c = 60, 4, 5
+    preds = [rng.dirichlet(np.ones(c), size=n) for _ in range(k)]
+
+    def _make(op):
+        r = ValueNode(None, preds[0], "m0")
+        r.add_child(op)
+        return Tree.create_tree_from_root(r)
+
+    def _kids():
+        return [ValueNode(None, preds[i], f"m{i}") for i in range(1, k)]
+
+    t_mean = _make(MeanNode(_kids()))
+    t_th = _make(CloseThresholdNode(_kids(), 0.5))
+    t_lmn = _make(LogitMeanNode(_kids(), 1.0, 0.0))
+    t_sdm = _make(SpreadDampenedMeanNode(_kids()))
+    t_wmn = _make(WeightedMeanNode(_kids(), [0.25] * k))
+    t_wlmn = _make(WeightedLogitMeanNode(_kids(), [1.0] * k, bias=0.0))
+    t_cwlm = _make(ClassWeightedLogitNode(_kids(), np.ones((k, c))))
+
+    assert t_mean.param_count == 0 and t_mean.total_complexity == k + 1
+    assert t_th.param_count == 1
+    assert t_lmn.param_count == 2
+    assert t_sdm.param_count == 4
+    assert t_wmn.param_count == k - 1
+    assert t_wlmn.param_count == k + 1
+    assert t_cwlm.param_count == k * c
+    # All share identical structural nodes_count (k + 1)
+    assert t_wlmn.nodes_count == t_cwlm.nodes_count == k + 1
+
+    # Under nodes-only Pareto, a slightly higher-fitness 20-param head drops the 5-param head.
+    fits = np.array([[0.80], [0.81]])
+    p_nodes, _ = choose_pareto([t_wlmn, t_cwlm], fits, 2, (maximize,), True, complexity_mode="nodes")
+    assert len(p_nodes) == 1 and p_nodes[0] is t_cwlm
+
+    # Under DOF-aware Pareto, both heads coexist on the Pareto front.
+    p_dof, _ = choose_pareto([t_wlmn, t_cwlm], fits, 2, (maximize,), True, complexity_mode="dof")
+    assert len(p_dof) == 2 and t_wlmn in p_dof and t_cwlm in p_dof
+
+
+def test_choose_pareto_then_proximity_handles_small_all_pareto_population():
+    from okapi.node import WeightedMeanNode
+
+    # All candidates are Pareto-optimal (complexity vs fitness trade-off), with len(trees) < n.
+    t1 = Tree.create_tree_from_root(ValueNode(None, np.array([[0.2], [0.8]]), "m0"))
+    r2 = ValueNode(None, np.array([[0.2], [0.8]]), "m0")
+    r2.add_child(WeightedMeanNode([ValueNode(None, np.array([[0.4], [0.6]]), "m1")], weights=[0.5, 0.5]))
+    t2 = Tree.create_tree_from_root(r2)
+    fits = np.array([[0.8], [0.95]], dtype=np.float64)
+    sel_t, sel_f = choose_pareto_then_proximity([t1, t2], fits, (maximize,), n=10, minimize_node_count=True)
+    assert len(sel_t) == 2
+    assert sel_f.shape == (2, 1)

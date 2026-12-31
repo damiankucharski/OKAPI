@@ -360,3 +360,95 @@ def test_predict_can_be_called_multiple_times(weighted_mean_tree):
     # All predictions should have same values
     np.testing.assert_array_equal(B.to_numpy(prediction1), B.to_numpy(prediction2))
     np.testing.assert_array_equal(B.to_numpy(prediction2), B.to_numpy(prediction3))
+
+
+def test_structural_key_distinguishes_precise_parameters():
+    from okapi.globals import set_backend
+    from okapi.node import WeightedLogitMeanNode
+
+    set_backend("numpy")
+    x = np.array([[0.6], [0.4]])
+    r1 = ValueNode(None, x, "m0")
+    r1.add_child(WeightedLogitMeanNode([ValueNode(None, x, "m1")], [1.01, 1.01], bias=0.01))
+    r2 = ValueNode(None, x, "m0")
+    r2.add_child(WeightedLogitMeanNode([ValueNode(None, x, "m1")], [1.04, 1.04], bias=0.04))
+    t1, t2 = Tree.create_tree_from_root(r1), Tree.create_tree_from_root(r2)
+    assert repr(t1) == repr(t2)
+    assert t1.structural_key() != t2.structural_key()
+
+
+def test_custom_postprocessor_override_and_legacy_pickle(tmp_path):
+    """Custom postprocessors reload via override and legacy pickles still work."""
+    from okapi.functions import scale_vector_to_sum_1
+    from okapi.node import MeanNode
+    from okapi.utils import Pickle
+
+    p0 = np.array([[0.2, 0.8], [0.6, 0.4]])
+    root = ValueNode(None, p0 * 2.0, "m0")
+    root.add_child(MeanNode([ValueNode(None, p0 * 2.0, "m1")]))
+    t = Tree.create_tree_from_root(root)
+    arch = tmp_path / "legacy.pkl"
+    # Simulate an older pickle lacking eval context attributes
+    del t._backend_name
+    del t._postprocessing_fn
+    del t._postprocessing_name
+
+    Pickle.save(arch, t)
+    loaded = Tree.load_tree_architecture(arch, postprocessing_function=scale_vector_to_sum_1, backend="numpy")
+    loaded.root.value = p0 * 2.0
+    loaded.root.children[0].children[0].value = p0 * 2.0
+    out = np.asarray(loaded.predict(clear_cache=True))
+    np.testing.assert_allclose(out, p0, atol=1e-12)
+
+
+def test_tree_evaluation_recalculate_and_predict_consistent_before_and_after_reload(tmp_path):
+    """evaluation, recalculate, predict, and reload all agree under bound context."""
+    from okapi.functions import scale_vector_to_sum_1, set_multiclass_postprocessing
+    from okapi.globals import _passthrough, set_postprocessing_function
+    from okapi.node import MinNode
+
+    set_postprocessing_function(_passthrough)
+    d = tmp_path / "mc_zero"
+    d.mkdir()
+    a = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    b = np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    np.save(d / "m0.npy", a)
+    np.save(d / "m1.npy", b)
+
+    root = ValueNode(None, a, "m0.npy")
+    root.add_child(MinNode([ValueNode(None, b, "m1.npy")]))
+    tree = Tree.create_tree_from_root(root, backend_name="numpy", postprocessing_fn=scale_vector_to_sum_1)
+
+    expected = np.full((2, 3), 1.0 / 3.0)
+    np.testing.assert_allclose(tree.predict(), expected, atol=1e-12)
+    np.testing.assert_allclose(tree.recalculate(), expected, atol=1e-12)
+    np.testing.assert_allclose(tree.predict(), expected, atol=1e-12)
+    np.testing.assert_allclose(tree.evaluation, expected, atol=1e-12)
+    np.testing.assert_allclose(tree.predict(), expected, atol=1e-12)
+
+    # Even if the global postprocessor switches to multiclass or passthrough, saved/reloaded matches.
+    arch = tmp_path / "nested" / "min_tree.pkl"
+    tree.save_tree_architecture(arch)
+    set_multiclass_postprocessing()
+    set_postprocessing_function(_passthrough)
+
+    loaded, _ = Tree.load_tree(arch, d)
+    np.testing.assert_allclose(loaded.evaluation, expected, atol=1e-12)
+    np.testing.assert_allclose(loaded.recalculate(), expected, atol=1e-12)
+    np.testing.assert_allclose(loaded.predict(), expected, atol=1e-12)
+    np.testing.assert_allclose(loaded.do_pred_on_another_tensors(preds_directory=d), expected, atol=1e-12)
+
+
+def test_tree_init_with_context_clears_stale_cache():
+    """Tree.__init__ with explicit context clears stale cached evaluations on the root."""
+    from okapi.functions import scale_vector_to_sum_1
+    from okapi.node import MeanNode
+
+    p = np.array([[0.2, 0.8], [0.6, 0.4]])
+    root = ValueNode(None, p * 2.0, "m0")
+    root.add_child(MeanNode([ValueNode(None, p * 2.0, "m1")]))
+    # Pre-populate a stale unnormalized cache entry.
+    root.evaluation = p * 2.0
+    tree = Tree(root, backend_name="numpy", postprocessing_fn=scale_vector_to_sum_1)
+    assert tree.root.evaluation is None
+    np.testing.assert_allclose(tree.evaluation, p, atol=1e-12)
