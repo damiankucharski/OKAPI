@@ -593,3 +593,101 @@ class TestNodeCodeForDuplicateDetection:
         node = MinNode([child])
 
         assert node.code == "MIN"
+
+
+def test_class_weighted_logit_routes_per_class_channels():
+    from okapi.functions import scale_vector_to_sum_1
+    from okapi.globals import set_backend, set_postprocessing_function
+    from okapi.node import ClassWeightedLogitNode
+    from okapi.tree import Tree
+
+    set_backend("numpy")
+    set_postprocessing_function(scale_vector_to_sum_1)
+    # Model 0 strongly predicts class 0; Model 1 strongly predicts class 1.
+    p0 = np.array([[0.8, 0.1, 0.1], [0.1, 0.8, 0.1]])
+    p1 = np.array([[0.1, 0.8, 0.1], [0.1, 0.1, 0.8]])
+    root = ValueNode(None, p0, "m0")
+    c1 = ValueNode(None, p1, "m1")
+    # Put all weight on model 0 for class 0 and on model 1 for class 2.
+    weights = np.array([[3.0, 0.0, 0.0], [0.0, 0.0, 3.0]])
+    node = ClassWeightedLogitNode([c1], weights)
+    root.add_child(node)
+    tree = Tree.create_tree_from_root(root)
+    out = tree.predict(clear_cache=True)
+    np.testing.assert_allclose(out.sum(axis=1), 1.0, atol=1e-6)
+    assert out[0, 0] > 0.7  # Row 0: model 0 fires class 0
+    assert out[1, 2] > 0.7  # Row 1: model 1 fires class 2
+    # Test add_child / remove_child / mutate_params
+    c2 = ValueNode(None, p0, "m2")
+    node.add_child(c2)
+    assert node._weights.shape == (3, 3)
+    node.remove_child(c2)
+    assert node._weights.shape == (2, 3)
+    assert node.mutate_params(0.1)
+
+
+def test_spread_dampened_mean_dampens_low_spread_rows():
+    from okapi.globals import set_backend, set_postprocessing_function
+    from okapi.node import SpreadDampenedMeanNode
+    from okapi.tree import Tree
+
+    set_backend("numpy")
+    set_postprocessing_function(lambda x: x)
+    # Row 0: unanimous (zero spread) at 0.7; Row 1: spread out around same mean logit
+    a = np.array([[0.70], [0.92]])
+    b = np.array([[0.70], [0.35]])
+    # Adjust b[1] so mean logit equals logit(0.70)
+    target_l = np.log(0.7 / 0.3)
+    l_a1 = np.log(0.92 / 0.08)
+    l_b1 = 2 * target_l - l_a1
+    b[1, 0] = 1.0 / (1.0 + np.exp(-l_b1))
+
+    root = ValueNode(None, a, "m0")
+    c1 = ValueNode(None, b, "m1")
+    node = SpreadDampenedMeanNode([c1], w_low=0.5, w_high=4.0, tau=0.8, gamma=8.0)
+    root.add_child(node)
+    out = Tree.create_tree_from_root(root).predict(clear_cache=True)
+    # High-spread row receives much sharper positive probability than unanimous low-spread row.
+    assert out[1, 0] > out[0, 0] + 0.25
+
+
+def test_prob_xor_exact_binary_formula():
+    from okapi.globals import set_backend, set_postprocessing_function
+    from okapi.node import ProbXorNode
+    from okapi.tree import Tree
+
+    set_backend("numpy")
+    set_postprocessing_function(lambda x: x)
+    a = np.array([[0.9], [0.9], [0.1], [0.1]])
+    b = np.array([[0.9], [0.1], [0.9], [0.1]])
+    root = ValueNode(None, a, "m0")
+    c1 = ValueNode(None, b, "m1")
+    root.add_child(ProbXorNode([c1]))
+    out = Tree.create_tree_from_root(root).predict(clear_cache=True)
+    expected = a * (1 - b) + (1 - a) * b
+    np.testing.assert_allclose(out, expected, atol=1e-12)
+
+
+def test_streaming_calculate_matches_op_for_fusion_operators():
+    from okapi.globals import set_backend, set_postprocessing_function
+    from okapi.node import ClassWeightedLogitNode, ProbXorNode, SpreadDampenedMeanNode
+    from okapi.tree import Tree
+
+    set_backend("numpy")
+    set_postprocessing_function(lambda x: x)
+    rng = np.random.default_rng(31)
+    xs = [rng.uniform(0.05, 0.95, size=(16, 1)) for _ in range(4)]
+    stacked = np.stack(xs, axis=0)
+
+    def _eval_both(op_cls, *args):
+        root = ValueNode(None, xs[0], "m0")
+        children = [ValueNode(None, xs[i], f"m{i}") for i in range(1, len(xs))]
+        op_node = op_cls(children, *args)
+        root.add_child(op_node)
+        streamed = Tree.create_tree_from_root(root).predict(clear_cache=True)
+        batched = op_node.op(stacked)
+        np.testing.assert_allclose(streamed, batched, atol=1e-12)
+
+    _eval_both(ClassWeightedLogitNode, np.array([[1.2], [0.5], [2.1], [0.3]]), 0.4)
+    _eval_both(SpreadDampenedMeanNode, 0.8, 4.5, 0.7, 3.0)
+    _eval_both(ProbXorNode)

@@ -109,6 +109,26 @@ class BackendInterface:
         raise NotImplementedError()
 
     @staticmethod
+    def where(condition, x, y):
+        """Select elements from x where condition is True, otherwise from y."""
+        raise NotImplementedError()
+
+    @staticmethod
+    def isfinite(x):
+        """Elementwise test for finiteness (not NaN or Inf)."""
+        raise NotImplementedError()
+
+    @staticmethod
+    def all(x, axis=None):
+        """Test whether all elements evaluate to True along the given axis."""
+        raise NotImplementedError()
+
+    @staticmethod
+    def full_like(x, fill_value):
+        """Create a tensor with the same shape and dtype/device as x filled with fill_value."""
+        raise NotImplementedError()
+
+    @staticmethod
     def no_grad():
         """Context manager disabling autograd for the enclosed block. On backends
         without autograd (numpy), returns a null context."""

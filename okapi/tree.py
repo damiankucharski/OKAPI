@@ -1,11 +1,17 @@
 from pathlib import Path
-from typing import Tuple, cast
+from typing import Any, Callable, Tuple, cast
 
 import numpy as np
 from loguru import logger
 
 from okapi.globals import BACKEND as B
-from okapi.globals import DEVICE
+from okapi.globals import (
+    DEVICE,
+    _builtin_postprocessor_name,
+    evaluation_context,
+    normalize_backend_name,
+    resolve_postprocessor,
+)
 from okapi.lib_types import Tensor
 from okapi.node import Node, OperatorNode, ValueNode, check_if_both_types_same_node_variant
 from okapi.utils import Pickle
@@ -32,7 +38,14 @@ class Tree:
         mutation_chance: Probability of mutation for this tree during evolution
     """
 
-    def __init__(self, root: ValueNode, mutation_chance=0.1):
+    def __init__(
+        self,
+        root: ValueNode,
+        mutation_chance: float = 0.1,
+        *,
+        backend_name: str | None = None,
+        postprocessing_fn: Callable | None = None,
+    ):
         self.root = root
         logger.debug(f"Creating new tree with root: {root}")
 
@@ -42,8 +55,30 @@ class Tree:
 
         self.nodes: dict[str, list] = {"value_nodes": [], "op_nodes": []}
         self.mutation_chance = mutation_chance
+        self._backend_name: str | None = normalize_backend_name(backend_name) if backend_name is not None else None
+        self._postprocessing_fn: Callable | None = postprocessing_fn
+        self._postprocessing_name: str | None = _builtin_postprocessor_name(postprocessing_fn)
         self.update_nodes()
+        if backend_name is not None or postprocessing_fn is not None:
+            self._clean_evals()
         logger.trace(f"Tree initialized with {len(self.nodes['value_nodes'])} value nodes and {len(self.nodes['op_nodes'])} operator nodes")
+
+    def set_eval_context(self, backend_name: str | None = None, postprocessing_fn: Callable | None = None) -> "Tree":
+        """Bind a per-tree backend and postprocessor so later calls are isolated from globals."""
+        self._backend_name = normalize_backend_name(backend_name) if backend_name is not None else None
+        self._postprocessing_fn = postprocessing_fn
+        self._postprocessing_name = _builtin_postprocessor_name(postprocessing_fn)
+        self._clean_evals()
+        return self
+
+    def _eval_context_args(self) -> tuple[str | None, Callable | None]:
+        backend_name = getattr(self, "_backend_name", None)
+        pf = getattr(self, "_postprocessing_fn", None)
+        if pf is None:
+            pf_name = getattr(self, "_postprocessing_name", None)
+            if pf_name is not None:
+                pf = resolve_postprocessor(pf_name)
+        return backend_name, pf
 
     def update_nodes(self):
         """
@@ -63,23 +98,29 @@ class Tree:
         logger.trace(f"Updated nodes: {len(self.nodes['value_nodes'])} value nodes, {len(self.nodes['op_nodes'])} operator nodes")
 
     @staticmethod
-    def create_tree_from_root(root: ValueNode, mutation_chance=0.1):
-        """
-        Create a new tree with the given root node.
+    def create_tree_from_root(
+        root: ValueNode,
+        mutation_chance: float = 0.1,
+        *,
+        backend_name: str | None = None,
+        postprocessing_fn: Callable | None = None,
+    ) -> "Tree":
+        """Create a new tree with the given root node.
 
         Args:
-            root: The ValueNode to use as the root of the new tree
-            mutation_chance: Probability of mutation for the new tree
+            root: The ValueNode to use as the root of the new tree.
+            mutation_chance: Probability of mutation for the new tree.
+            backend_name: Optional bound backend name ('numpy' or 'torch').
+            postprocessing_fn: Optional bound postprocessing callable.
 
         Returns:
-            A new Tree instance
+            A new Tree instance.
         """
         logger.debug(f"Creating tree from root node with mutation chance: {mutation_chance}")
-        tree = Tree(root, mutation_chance)
-        return tree
+        return Tree(root, mutation_chance, backend_name=backend_name, postprocessing_fn=postprocessing_fn)
 
     @property
-    def evaluation(self):
+    def evaluation(self) -> Tensor:
         """
         Calculate and return the evaluation of the tree.
 
@@ -91,10 +132,14 @@ class Tree:
         """
         # WARNING: This may not make sense for cases other than binary classification (Squeezing)
         # return B.squeeze(self.root.evaluation if self.root.evaluation is not None else self.root.calculate())
-        return self.root.evaluation if self.root.evaluation is not None else self.root.calculate()
+        if self.root.evaluation is not None:
+            return self.root.evaluation
+        backend_name, pf = self._eval_context_args()
+        with evaluation_context(backend_name, pf):
+            return self.root.calculate()
 
     @property
-    def nodes_count(self):
+    def nodes_count(self) -> int:
         """
         Count the total number of nodes in the tree.
 
@@ -102,6 +147,16 @@ class Tree:
             The sum of value nodes and operator nodes
         """
         return len(self.nodes["value_nodes"]) + len(self.nodes["op_nodes"])
+
+    @property
+    def param_count(self) -> int:
+        """Total number of free continuous parameters across all operator nodes in the tree."""
+        return sum(int(getattr(node, "param_count", 0)) for node in self.nodes["op_nodes"])
+
+    @property
+    def total_complexity(self) -> int:
+        """Parameter-free MDL/DOF complexity: structural nodes plus continuous parameters."""
+        return self.nodes_count + self.param_count
 
     @property
     def depth(self) -> int:
@@ -171,7 +226,7 @@ class Tree:
         for value_node in self.nodes["value_nodes"]:
             value_node.value = value_node.evaluation = None
 
-    def recalculate(self):
+    def recalculate(self) -> Tensor:
         """
         Force recalculation of the tree evaluation.
 
@@ -189,35 +244,25 @@ class Tree:
         return evaluation
 
     def predict(self, clear_cache: bool = True) -> Tensor:
-        """
-        Compute tree evaluation and return a detached copy.
-
-        Memory-efficient alternative to accessing .evaluation directly.
-        Computes evaluation if not cached, creates a detached copy of the result,
-        and optionally clears all intermediate evaluation caches.
+        """Compute tree evaluation and return a detached copy.
 
         Args:
             clear_cache: If True (default), clears all ValueNode evaluation caches
-                        after copying the result. Set to False if you need to
-                        inspect intermediate values afterward.
+                after computing the result.
 
         Returns:
-            A detached copy of the root evaluation tensor, safe to use without
-            holding references to the tree's internal computation state.
-
-        Example:
-            # Memory-efficient fitness calculation
-            prediction = tree.predict()  # Caches cleared automatically
-            fitness = objective_function(prediction, ground_truth)
+            Tensor resulting from evaluating the tree.
         """
         logger.debug("Computing prediction with cache management")
+        backend_name, pf = self._eval_context_args()
         # Scoped eager-free: free per-node .evaluation caches as each parent op
         # consumes them. try/finally so .calculate() elsewhere keeps the "caches
         # remain after eval" behavior used by tests and debugging.
+        self._clean_evals()
         prev_flag = Node._EAGER_FREE_EVALS
         Node._EAGER_FREE_EVALS = True
         try:
-            with B.no_grad():
+            with evaluation_context(backend_name, pf), B.no_grad():
                 result = self.evaluation
         finally:
             Node._EAGER_FREE_EVALS = prev_flag
@@ -229,18 +274,24 @@ class Tree:
             return result
         # Cache kept → result is aliased by self.root.evaluation. Return a clone
         # so the caller cannot mutate internal state through it.
-        return B.clone(result)
+        with evaluation_context(backend_name, pf):
+            return B.clone(result)
 
-    def copy(self):
-        """
-        Create a deep copy of the tree.
+    def copy(self) -> "Tree":
+        """Create a deep copy of the tree, preserving its evaluation context.
 
         Returns:
-            A new Tree instance that is a deep copy of the current tree
+            A new Tree instance that is a deep copy of the current tree.
         """
         logger.debug("Creating deep copy of tree")
         root_copy: ValueNode = cast(ValueNode, self.root.copy_subtree())
-        return Tree.create_tree_from_root(root_copy)
+        backend_name, pf = self._eval_context_args()
+        return Tree.create_tree_from_root(
+            root_copy,
+            mutation_chance=self.mutation_chance,
+            backend_name=backend_name,
+            postprocessing_fn=pf,
+        )
 
     def prune_at(self, node: Node) -> Node:
         """
@@ -368,7 +419,7 @@ class Tree:
         self._clean_evals()
         return self
 
-    def get_random_node(self, nodes_type: str | None = None, allow_root=True, allow_leaves=True):
+    def get_random_node(self, nodes_type: str | None = None, allow_root: bool = True, allow_leaves: bool = True) -> Node:
         """
         Get a random node from the tree based on specified constraints.
 
@@ -411,7 +462,7 @@ class Tree:
         raise ValueError("No node found that complies to the constraints")
 
     @property
-    def unique_value_node_ids(self):
+    def unique_value_node_ids(self) -> list:
         """
         Get the unique IDs of all value nodes in the tree.
 
@@ -428,36 +479,74 @@ class Tree:
     def op_nodes(self):
         return self.nodes["op_nodes"]
 
-    def save_tree_architecture(self, output_path):  # TODO: needs adjustment for weighted node
-        """
-        Save the tree's architecture to a file.
+    def save_tree_architecture(self, output_path: str | Path) -> None:
+        """Save the tree architecture (and built-in evaluation context) to a pickle file.
 
-        This method creates a copy of the tree with tensor values removed
-        and saves it to the specified path using pickle serialization.
+        Parent directories are created automatically if they do not exist. Built-in
+        postprocessors (``passthrough`` and ``scale_vector_to_sum_1``) are stored by
+        name so trees reload cleanly in a fresh process; custom callables can be
+        supplied again via ``postprocessing_function`` in :meth:`load_tree_architecture`
+        or :meth:`load_tree`.
 
         Args:
-            output_path: Path where the tree architecture will be saved
+            output_path: Path where the tree architecture will be saved.
         """
         logger.info(f"Saving tree architecture to {output_path}")
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
         copy_tree = self.copy()
         copy_tree._clean_values_and_evals()
+        # Built-in postprocessors reload by name; drop callable refs so custom lambdas
+        # never break pickling (callers pass custom callables back at load time).
+        raw_pf = getattr(copy_tree, "_postprocessing_fn", None)
+        pf_name = _builtin_postprocessor_name(raw_pf)
+        if pf_name is not None:
+            copy_tree._postprocessing_name = pf_name
+            copy_tree._postprocessing_fn = None
+        else:
+            if raw_pf is not None:
+                logger.warning(
+                    "Custom postprocessing function {!r} is not serialized; pass postprocessing_function to "
+                    "Tree.load_tree_architecture() or Tree.load_tree() when reloading.",
+                    raw_pf,
+                )
+            copy_tree._postprocessing_name = None
+            copy_tree._postprocessing_fn = None
 
-        Pickle.save(output_path, copy_tree)
+        Pickle.save(out, copy_tree)
         logger.debug("Tree architecture saved successfully")
 
     @staticmethod
-    def load_tree_architecture(architecture_path) -> "Tree":  # TODO: needs adjusted for weighted node
-        """
-        Load a tree architecture from a file.
+    def load_tree_architecture(
+        architecture_path: str | Path,
+        *,
+        postprocessing_function: Callable | None = None,
+        backend: str | None = None,
+    ) -> "Tree":
+        """Load a tree architecture from a file and restore its evaluation context.
+
+        Older saved trees lacking stored context attributes default to ``None``
+        (using the active globals unless explicit overrides are supplied).
 
         Args:
-            architecture_path: Path to the saved tree architecture file
+            architecture_path: Path to the saved tree architecture file.
+            postprocessing_function: Optional postprocessing callable override.
+            backend: Optional backend name override ('numpy' or 'torch').
 
         Returns:
-            The loaded Tree object without tensor values
+            The loaded Tree object without tensor values.
         """
         logger.info(f"Loading tree architecture from {architecture_path}")
         tree = Pickle.load(architecture_path)
+        saved_backend = getattr(tree, "_backend_name", None)
+        saved_pf_name = getattr(tree, "_postprocessing_name", None)
+        saved_pf = getattr(tree, "_postprocessing_fn", None)
+        resolved_pf = (
+            postprocessing_function
+            if postprocessing_function is not None
+            else (saved_pf if saved_pf is not None else resolve_postprocessor(saved_pf_name))
+        )
+        tree.set_eval_context(backend if backend is not None else saved_backend, resolved_pf)
         logger.debug("Tree architecture loaded successfully")
         return tree
 
@@ -486,40 +575,46 @@ class Tree:
     def do_pred_on_another_tensors(
         self, preds_directory: None | str | Path = None, current_tensors: None | dict = None, return_tree=False
     ) -> tuple[None | Tensor, "Tree"] | Tensor:
-        assert not all(
-            [current_tensors is not None, preds_directory is not None]
-        ), "Either preds directory or current tensors needs to be set, not both"
-        assert any(
-            [current_tensors is not None, preds_directory is not None]
-        ), "Either preds directory or current tensors needs to be set, none was set"
+        assert not all([current_tensors is not None, preds_directory is not None]), (
+            "Either preds directory or current tensors needs to be set, not both"
+        )
+        assert any([current_tensors is not None, preds_directory is not None]), (
+            "Either preds directory or current tensors needs to be set, none was set"
+        )
 
         if current_tensors is None:
             current_tensors = {}
         copy_tree = self.copy()
         copy_tree._clean_values_and_evals()
-        current_tensors = copy_tree._load_tensors_to_tree(preds_directory, current_tensors)
+        backend_name, pf = copy_tree._eval_context_args()
+        with evaluation_context(backend_name, pf):
+            current_tensors = copy_tree._load_tensors_to_tree(preds_directory, current_tensors)
+            out = copy_tree.predict(clear_cache=True)
         if return_tree:
-            return copy_tree.evaluation, copy_tree
+            return out, copy_tree
 
-        return copy_tree.evaluation
+        return out
 
     @staticmethod
-    def load_tree(architecture_path, preds_directory, tensors={}) -> Tuple["Tree", dict]:
-        """
-        Load a complete tree with tensor values from files.
-
-        This method loads a tree architecture and then loads the associated tensor
-        values for each value node from the specified directory.
+    def load_tree(
+        architecture_path: str | Path,
+        preds_directory: str | Path,
+        tensors: dict = {},
+        *,
+        postprocessing_function: Callable | None = None,
+        backend: str | None = None,
+    ) -> Tuple["Tree", dict]:
+        """Load a complete tree with tensor values from files.
 
         Args:
-            architecture_path: Path to the saved tree architecture file
-            preds_directory: Directory containing the tensor files
-            tensors: Optional dictionary of pre-loaded tensors
+            architecture_path: Path to the saved tree architecture file.
+            preds_directory: Directory containing the tensor files.
+            tensors: Optional dictionary of pre-loaded tensors.
+            postprocessing_function: Optional postprocessing callable override.
+            backend: Optional backend name override ('numpy' or 'torch').
 
         Returns:
-            A tuple containing:
-            - The loaded Tree object with tensor values
-            - A dictionary of all tensors used in the tree
+            A tuple of ``(loaded_tree, loaded_tensors_dict)``.
         """
         logger.info(f"Loading complete tree from {architecture_path} with tensors from {preds_directory}")
         logger.debug(f"Starting with {len(tensors)} pre-loaded tensors")
@@ -527,15 +622,31 @@ class Tree:
         current_tensors = {}
         current_tensors.update(tensors)  # tensors argument is mutable and we do not want to modify it
 
-        loaded = Tree.load_tree_architecture(architecture_path)
-        current_tensors = loaded._load_tensors_to_tree(preds_directory, current_tensors)
+        loaded = Tree.load_tree_architecture(
+            architecture_path,
+            postprocessing_function=postprocessing_function,
+            backend=backend,
+        )
+        backend_name, pf = loaded._eval_context_args()
+        with evaluation_context(backend_name, pf):
+            current_tensors = loaded._load_tensors_to_tree(preds_directory, current_tensors)
 
         logger.info(
             f"Tree loaded successfully with {len(loaded.nodes['value_nodes'])} value nodes and {len(loaded.nodes['op_nodes'])} operator nodes"
         )
         return loaded, current_tensors
 
-    def __repr__(self):
+    def structural_key(self) -> tuple:
+        """Exact immutable program identity preserving topology and full-precision parameters."""
+        records = []
+        pending: list[Node] = [self.root]
+        while pending:
+            node = pending.pop()
+            records.append((type(node), len(node.children), _node_parameters(node)))
+            pending.extend(reversed(node.children))
+        return tuple(records)
+
+    def __repr__(self) -> str:
         """
         Get a string representation of the tree.
 
@@ -543,3 +654,20 @@ class Tree:
             A string representation formed by concatenating the code of all nodes
         """
         return "_".join(node.code for node in self.root.get_nodes())
+
+
+def _node_parameters(node: Node) -> tuple:
+    """Return an immutable exact parameter tuple for deduplication."""
+    if isinstance(node, ValueNode):
+        return (node.id,)
+    params: list[tuple[Any, ...]] = []
+    for attr in ("_weights", "_bias", "threshold", "closest", "temperature", "shift", "w_low", "w_high", "tau", "gamma"):
+        if hasattr(node, attr):
+            val = getattr(node, attr)
+            if isinstance(val, np.ndarray):
+                params.append((attr, tuple(map(float, val.ravel())), val.shape))
+            elif isinstance(val, list):
+                params.append((attr, tuple(float(v) for v in val)))
+            else:
+                params.append((attr, val))
+    return tuple(params)

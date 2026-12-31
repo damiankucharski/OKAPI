@@ -1,3 +1,4 @@
+import numpy as np
 import torch
 from loguru import logger
 
@@ -45,7 +46,9 @@ class PyTorchBackend(BackendInterface):
 
     @staticmethod
     def to_numpy(x):
-        return x.detach().cpu().numpy()
+        if isinstance(x, torch.Tensor):
+            return x.detach().cpu().numpy()
+        return np.asarray(x)
 
     @staticmethod
     def clip(x, min, max):
@@ -61,7 +64,7 @@ class PyTorchBackend(BackendInterface):
 
     @staticmethod
     def to_float(x):
-        return x.float()
+        return x if x.is_floating_point() else x.to(dtype=torch.float64)
 
     @staticmethod
     def shape(x):
@@ -109,6 +112,22 @@ class PyTorchBackend(BackendInterface):
     @staticmethod
     def maximum(a, b):
         return torch.maximum(a, b)
+
+    @staticmethod
+    def where(condition, x, y):
+        return torch.where(condition, x, y)
+
+    @staticmethod
+    def isfinite(x):
+        return torch.isfinite(x)
+
+    @staticmethod
+    def all(x, axis=None):
+        return torch.all(x) if axis is None else torch.all(x, dim=axis)
+
+    @staticmethod
+    def full_like(x, fill_value):
+        return torch.full_like(x, fill_value)
 
     @staticmethod
     def no_grad():

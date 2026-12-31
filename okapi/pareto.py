@@ -6,7 +6,7 @@ import numpy as np
 from okapi.utils import _euclidean_distances
 
 
-def maximize(a, b):
+def maximize(a: float, b: float) -> bool:
     """
     Compare two values for maximization in Pareto optimization.
 
@@ -23,7 +23,7 @@ def maximize(a, b):
     return a >= b
 
 
-def minimize(a, b):
+def minimize(a: float, b: float) -> bool:
     """
     Compare two values for minimization in Pareto optimization.
 
@@ -40,7 +40,7 @@ def minimize(a, b):
     return a <= b
 
 
-def paretoset(array: np.ndarray, objectives: Sequence[Callable[[float, float], bool]]):
+def paretoset(array: np.ndarray, objectives: Sequence[Callable[[float, float], bool]]) -> list[bool]:
     """
     Identify the Pareto-optimal set from a collection of points with multiple objectives.
 

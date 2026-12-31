@@ -116,7 +116,13 @@ def _legal_crossover_pair(tree1: Tree, tree2: Tree, nodes_type: str, max_depth, 
     return legal[np.random.randint(len(legal))]
 
 
-def crossover(tree1: Tree, tree2: Tree, node_type=None, max_depth=None, max_nodes=None):
+def crossover(
+    tree1: Tree,
+    tree2: Tree,
+    node_type: str | None = None,
+    max_depth: int | None = None,
+    max_nodes: int | None = None,
+) -> tuple[Tree, Tree]:
     """
     Performs crossover between two parent trees to produce two offspring trees.
 
