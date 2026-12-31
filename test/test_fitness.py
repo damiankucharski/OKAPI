@@ -146,3 +146,18 @@ def test_fitness_rejects_negative_labels():
     for fn in (average_precision_fitness, roc_auc_score_fitness, accuracy_fitness):
         with pytest.raises(ValueError, match="nonnegative"):
             fn(preds, labels, task="binary")
+
+
+def test_fitness_rejects_fractional_labels():
+    with pytest.raises(ValueError, match="integer class indices"):
+        average_precision_fitness(
+            np.array([[0.1], [0.4], [0.7], [0.9]]),
+            np.array([[0.0], [0.5], [1.0], [1.0]]),
+            task="binary",
+        )
+    with pytest.raises(ValueError, match="integer class indices"):
+        accuracy_fitness(
+            np.array([0.1, 0.2, 0.8, 0.9]),
+            np.array([0.0, 0.5, 1.0, 1.0]),
+            task="binary",
+        )
