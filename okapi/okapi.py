@@ -119,7 +119,7 @@ class Okapi:
         if seed is not None:
             np.random.seed(seed)
         # Snapshot the postprocessor at construction time without mutating global state
-        # permanently, so other engines and their fitted trees stay isolated (O1).
+        # permanently, so other engines and their fitted trees stay isolated.
         # Explicit ``None`` binds identity passthrough rather than inheriting a stale global.
         if postprocessing_function is _INHERIT_GLOBAL:
             self._postprocessing_fn: Callable = _global_postprocessor._postprocessing_function
