@@ -62,17 +62,34 @@ def initialize_individuals(tensors_dict: Dict[str, Tensor], n: int, exclude_ids=
     return new_trees
 
 
-def choose_pareto(trees: List[Tree], fitnesses: np.ndarray, n: int, objectives: Sequence[Callable[[float, float], bool]], minimize_node_count=True):
+def _tree_complexity(tree: Tree, complexity_mode: str = "nodes") -> int:
+    if complexity_mode == "nodes":
+        return tree.nodes_count
+    if complexity_mode == "dof":
+        return tree.total_complexity
+    raise ValueError(f"Unknown complexity_mode: {complexity_mode!r} (expected 'nodes' or 'dof')")
+
+
+def choose_pareto(
+    trees: List[Tree],
+    fitnesses: np.ndarray,
+    n: int,
+    objectives: Sequence[Callable[[float, float], bool]],
+    minimize_node_count=True,
+    complexity_mode: str = "nodes",
+):
     """
     Select up to n trees based on Pareto optimality.
     Optimizes for:
     - Maximizing fitness
-    - Minimizing number of nodes in the tree
+    - Minimizing structural size (``complexity_mode="nodes"``) or nodes + continuous
+      degrees of freedom (``complexity_mode="dof"``).
 
     Args:
         trees: List of Tree objects
         fitnesses: Array of fitness values for each tree
         n: Maximum number of trees to select
+        complexity_mode: ``"nodes"`` (default) or ``"dof"``
 
     Returns:
         List of selected trees and their corresponding fitness values
@@ -82,7 +99,7 @@ def choose_pareto(trees: List[Tree], fitnesses: np.ndarray, n: int, objectives: 
     objectives = list(objectives)
     if minimize_node_count:
         objectives.append(minimize)
-        sizes = np.array([tree.nodes_count for tree in trees]).reshape(-1, 1)
+        sizes = np.array([_tree_complexity(tree, complexity_mode) for tree in trees]).reshape(-1, 1)
         objective_array = np.concatenate([fitnesses, sizes], axis=1)
     else:
         objective_array = fitnesses
@@ -137,14 +154,21 @@ def choose_n_by_proximity(
 
 
 def choose_pareto_then_proximity(
-    trees: List[Tree], fitnesses: np.ndarray, objectives: Sequence[Callable[[float, float], bool]], n: int, minimize_node_count=True
+    trees: List[Tree],
+    fitnesses: np.ndarray,
+    objectives: Sequence[Callable[[float, float], bool]],
+    n: int,
+    minimize_node_count=True,
+    complexity_mode: str = "nodes",
 ) -> Tuple[List[Tree], np.ndarray]:
     logger.info(f"Selecting {n} trees using Pareto-then-sorted strategy")
 
     # Get all Pareto-optimal trees without limiting the number
     # Internal implementation of choose_pareto uses a limit, so we use a large number
     # to effectively get all Pareto trees
-    all_pareto_trees, all_pareto_fitnesses = choose_pareto(trees, fitnesses, len(trees), objectives, minimize_node_count)
+    all_pareto_trees, all_pareto_fitnesses = choose_pareto(
+        trees, fitnesses, len(trees), objectives, minimize_node_count, complexity_mode=complexity_mode
+    )
     logger.debug(f"Found {len(all_pareto_trees)} Pareto-optimal trees")
 
     # If we have more Pareto-optimal trees than n, select the n with highest fitness

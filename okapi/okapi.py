@@ -68,6 +68,10 @@ class Okapi:
         mutation_strength: float = 0.1,
         max_depth: int | None = None,
         max_nodes: int | None = None,
+        use_structural_key: bool = False,
+        memetic_trials: int = 0,
+        complexity_mode: str = "nodes",
+        show_progress: bool = True,
     ):
         """
         Initialize the Okapi evolutionary algorithm.
@@ -111,6 +115,13 @@ class Okapi:
         self.seed = seed
         self.max_depth = max_depth
         self.max_nodes = max_nodes
+        if complexity_mode not in ("nodes", "dof"):
+            raise ValueError(f"Unknown complexity_mode: {complexity_mode!r} (expected 'nodes' or 'dof')")
+        self.use_structural_key = bool(use_structural_key)
+        self.memetic_trials = max(0, int(memetic_trials))
+        self.complexity_mode = complexity_mode
+        self.show_progress = bool(show_progress)
+        self.total_evaluations = 0
 
         self.objective_functions = objective_functions
         self.objectives = objectives
@@ -177,6 +188,7 @@ class Okapi:
         for tree_idx, tree in enumerate(trees):
             # Get prediction with automatic cache clearing for memory efficiency
             prediction = tree.predict(clear_cache=True)
+            self.total_evaluations += 1
 
             # Evaluate all objective functions on this prediction
             for obj_idx, objective_function in enumerate(self.objective_functions):
@@ -211,19 +223,40 @@ class Okapi:
         assert self.fitnesses.shape[0] == len(self.population)
         logger.info(f"Applied {mutation_count} mutations")
 
-        joined_population = np.array(self.population + self.additional_population)  # maybe worth it to calculated fitnesses first?
-        codes = np.array([tree.__repr__() for tree in joined_population])
-        mask = first_uniques_mask(codes)
-        self.population = list(joined_population[mask])
+        joined_population = self.population + self.additional_population
+        if self.use_structural_key:
+            seen = set()
+            deduped = []
+            for tree in joined_population:
+                key = tree.structural_key()
+                if key not in seen:
+                    seen.add(key)
+                    deduped.append(tree)
+            self.population = deduped
+            removed = len(joined_population) - len(deduped)
+        else:
+            joined_arr = np.array(joined_population)
+            codes = np.array([tree.__repr__() for tree in joined_arr])
+            mask = first_uniques_mask(codes)
+            self.population = list(joined_arr[mask])
+            removed = len(joined_arr) - int(sum(mask))
         self.fitnesses = self._calculate_fitnesses(self.population).round(3)
         assert self.fitnesses.shape[0] == len(self.population)
 
-        logger.debug(f"Removed {len(joined_population) - sum(mask)} duplicate trees")
+        logger.debug(f"Removed {removed} duplicate trees")
         logger.debug(f"New population size: {len(self.population)}")
 
         self.population, self.fitnesses = choose_pareto_then_proximity(
-            self.population, self.fitnesses, self.objectives, self.population_size, self.minimize_node_count
+            self.population,
+            self.fitnesses,
+            self.objectives,
+            self.population_size,
+            self.minimize_node_count,
+            complexity_mode=self.complexity_mode,
         )
+
+        if self.memetic_trials > 0:
+            self._polish_pareto_elite()
 
         assert self.fitnesses.shape[0] == len(self.population)
 
@@ -299,6 +332,83 @@ class Okapi:
         self.additional_population.extend(trees_to_add)
         return mutation_count
 
+    def _polish_tree(self, tree: Tree) -> tuple[Tree, float, bool]:
+        """Run ``self.memetic_trials`` local parameter probes on parameterized nodes of ``tree``."""
+        if tree.param_count == 0:
+            return tree, 0.0, False
+        primary_fn = self.objective_functions[0]
+        better = self.objectives[0]
+        best_tree = tree
+        best_score = float(primary_fn(best_tree.predict(clear_cache=True), self.gt_tensor))
+        self.total_evaluations += 1
+        improved = False
+        scales = (self.mutation_strength, self.mutation_strength * 2.5, self.mutation_strength * 0.5)
+        for trial in range(self.memetic_trials):
+            cand = best_tree.copy()
+            param_ops = [op for op in cand.op_nodes if op.param_count > 0]
+            if not param_ops:
+                break
+            target = param_ops[int(np.random.randint(len(param_ops)))]
+            if not target.mutate_params(scales[trial % len(scales)]):
+                continue
+            cand_score = float(primary_fn(cand.predict(clear_cache=True), self.gt_tensor))
+            self.total_evaluations += 1
+            if better(cand_score, best_score):
+                best_score = cand_score
+                best_tree = cand
+                improved = True
+        return best_tree, best_score, improved
+
+    def _polish_pareto_elite(self) -> None:
+        """Locally refine one parameterized tree drawn uniformly from the current Pareto front."""
+        assert isinstance(self.fitnesses, np.ndarray)
+        pareto_trees, _ = choose_pareto(
+            self.population,
+            self.fitnesses,
+            len(self.population),
+            self.objectives,
+            self.minimize_node_count,
+            complexity_mode=self.complexity_mode,
+        )
+        parametric = [t for t in pareto_trees if t.param_count > 0]
+        if not parametric:
+            return
+        target = parametric[int(np.random.randint(len(parametric)))]
+        polished, best_score, improved = self._polish_tree(target)
+        if not improved:
+            return
+        if self.use_structural_key:
+            key = polished.structural_key()
+            if any(t.structural_key() == key for t in self.population):
+                return
+        if len(self.objective_functions) == 1:
+            fit_row = np.array([[round(best_score, 3)]], dtype=np.float64)
+        else:
+            fit_row = self._calculate_fitnesses([polished]).round(3)
+        self.population = self.population + [polished]
+        self.fitnesses = np.vstack([self.fitnesses, fit_row])
+        self.population, self.fitnesses = choose_pareto_then_proximity(
+            self.population,
+            self.fitnesses,
+            self.objectives,
+            self.population_size,
+            self.minimize_node_count,
+            complexity_mode=self.complexity_mode,
+        )
+
+    def select_pareto_tree(self, *, se_factor: float = 1.0, row_loss_fn=None, complexity_mode: str | None = None):
+        """Select the most parsimonious Pareto tree within ``se_factor`` paired SEs of the best."""
+        from okapi.selection import select_pareto_1se
+
+        mode = self.complexity_mode if complexity_mode is None else complexity_mode
+        return select_pareto_1se(
+            self.pareto_trees,
+            self.gt_tensor,
+            se_factor=se_factor,
+            row_loss_fn=row_loss_fn,
+            complexity_mode=mode,
+        )
+
     def train(self, iterations: int):
         """
         Run the evolutionary algorithm for a specified number of iterations.
@@ -309,7 +419,7 @@ class Okapi:
         logger.info(f"Starting evolution with {iterations} iterations")
         self._call_hook("on_evolution_start")
 
-        for i in tqdm.tqdm(range(iterations)):
+        for i in tqdm.tqdm(range(iterations), disable=not self.show_progress):
             logger.info(f"Generation {i + 1}/{iterations}")
             self._call_hook("on_generation_start")  # possibly move to run_iteration instead
             self.run_iteration()
@@ -437,11 +547,25 @@ class Okapi:
     @property
     def pareto_trees(self) -> List[Tree]:
         assert isinstance(self.fitnesses, np.ndarray), "Fitnesses not yet initialized. Did you run any iteration?"
-        all_pareto_trees, _ = choose_pareto(self.population, self.fitnesses, len(self.population), self.objectives, self.minimize_node_count)
+        all_pareto_trees, _ = choose_pareto(
+            self.population,
+            self.fitnesses,
+            len(self.population),
+            self.objectives,
+            self.minimize_node_count,
+            complexity_mode=self.complexity_mode,
+        )
         return all_pareto_trees
 
     @property
     def pareto_fitnesses(self) -> np.ndarray:
         assert isinstance(self.fitnesses, np.ndarray), "Fitnesses not yet initialized. Did you run any iteration?"
-        _, pareto_fitnesses = choose_pareto(self.population, self.fitnesses, len(self.population), self.objectives, self.minimize_node_count)
+        _, pareto_fitnesses = choose_pareto(
+            self.population,
+            self.fitnesses,
+            len(self.population),
+            self.objectives,
+            self.minimize_node_count,
+            complexity_mode=self.complexity_mode,
+        )
         return pareto_fitnesses

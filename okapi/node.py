@@ -258,6 +258,11 @@ class OperatorNode(Node):
     def op(self, x):
         return x
 
+    @property
+    def param_count(self) -> int:
+        """Number of free continuous parameters carried by this operator node."""
+        return 0
+
     def mutate_params(self, mutation_strength: float = 0.1) -> bool:
         """
         Mutate node parameters. Override in parametrized nodes.
@@ -346,6 +351,10 @@ class LogitMeanNode(OperatorNode):
     @property
     def code(self) -> str:
         return f"LMN[{self.temperature:.1f},{self.shift:.1f}]"
+
+    @property
+    def param_count(self) -> int:
+        return 2
 
     def op(self, x):
         xc = B.clip(x, self._EPS, 1.0 - self._EPS)
@@ -491,6 +500,11 @@ class WeightedMeanNode(OperatorNode):
         w = B.tensor(self._weights)
         return w
 
+    @property
+    def param_count(self) -> int:
+        # Simplex constraint (sum(w) == 1) leaves K - 1 free continuous degrees of freedom.
+        return max(0, len(self._weights) - 1)
+
     @staticmethod
     def create_node(children: Sequence[ValueNode]):  # TODO: add tests for that function
         logger.debug(f"Creating WeightedMeanNode with {len(children)} children")
@@ -589,27 +603,37 @@ class WeightedLogitMeanNode(OperatorNode):
     _EPS = 1e-6
     _CLAMP = 30.0
     _W_MAX = 50.0
+    _B_MAX = 15.0
 
-    def __init__(self, children: Optional[Sequence[ValueNode]], weights: List[float]):
+    def __init__(self, children: Optional[Sequence[ValueNode]], weights: List[float], bias: float = 0.0):
         self._weights = list(weights)
+        self._bias = float(bias)
         super().__init__(children)
 
     def __str__(self) -> str:
+        if abs(self._bias) > 1e-6:
+            return f"WeightedLogitMeanNode with weights: {np.round(self._weights, 2)}, bias: {self._bias:.2f}"
         return f"WeightedLogitMeanNode with weights: {np.round(self._weights, 2)}"
 
     def copy(self):
         # Mirror WeightedMeanNode: empty children + full weights; copy_subtree
         # re-attaches the children directly, restoring length consistency.
-        return WeightedLogitMeanNode([], [w for w in self._weights])
+        return WeightedLogitMeanNode([], [w for w in self._weights], bias=self._bias)
 
     @property
     def code(self) -> str:
         weights_str = ",".join(f"{w:.1f}" for w in self._weights)
+        if abs(self._bias) > 1e-6:
+            return f"WLMN[{weights_str};b={self._bias:.1f}]"
         return f"WLMN[{weights_str}]"
 
     @property
     def weights(self):
         return B.tensor(self._weights)
+
+    @property
+    def param_count(self) -> int:
+        return len(self._weights) + 1
 
     def op(self, x):
         xc = B.clip(x, self._EPS, 1.0 - self._EPS)
@@ -618,7 +642,7 @@ class WeightedLogitMeanNode(OperatorNode):
         w = B.to_device(w, x)  # Ensure weights are on same device as input
         if B.shape(x)[-1] == 1:  # binary positive-probability channel -> logit space
             z = B.log(xc) - B.log(1.0 - xc)
-            m = B.sum(w * z, axis=0)
+            m = B.sum(w * z, axis=0) + self._bias
             m = B.clip(m, -self._CLAMP, self._CLAMP)
             return 1.0 / (1.0 + B.exp(-m))
         # multiclass: weighted product rule (generalises the geometric mean); PF renormalises
@@ -640,6 +664,9 @@ class WeightedLogitMeanNode(OperatorNode):
                 running_sum = weighted
             else:
                 running_sum += weighted
+        assert running_sum is not None
+        if binary and self._bias != 0.0:
+            running_sum = running_sum + self._bias
         m = B.clip(running_sum, -self._CLAMP, self._CLAMP)
         result = 1.0 / (1.0 + B.exp(-m)) if binary else B.exp(m)
         return PF(result)
@@ -676,13 +703,297 @@ class WeightedLogitMeanNode(OperatorNode):
         noise = np.random.normal(0, mutation_strength * 3.0, len(self._weights))
         new_weights = np.clip(np.array(self._weights) + noise, 0.0, self._W_MAX)
         self._weights = new_weights.tolist()
+        self._bias = float(np.clip(self._bias + np.random.normal(0.0, mutation_strength * 2.5), -self._B_MAX, self._B_MAX))
         return True
 
     @staticmethod
     def create_node(children: Sequence[ValueNode]):
         n = len(children) + 1  # parent slot + one weight per child
         weights = np.exp(np.random.normal(0.0, 0.5, size=n)).tolist()  # lognormal ~1, strictly positive
-        return WeightedLogitMeanNode(children, weights)
+        bias = float(np.random.normal(0.0, 0.25))
+        return WeightedLogitMeanNode(children, weights, bias=bias)
+
+
+def _to_centered_logits(tensor, eps: float, binary: bool):
+    """Map probabilities to logits (binary) or zero-centered log-probabilities (multiclass)."""
+    xc = B.clip(tensor, eps, 1.0 - eps)
+    if binary:
+        return B.log(xc) - B.log(1.0 - xc)
+    logp = B.log(xc)
+    return logp - B.unsqueeze(B.mean(logp, axis=-1), -1)
+
+
+class ClassWeightedLogitNode(OperatorNode):
+    """Per-(input, class) nonnegative logit weighting for class-specialist routing.
+
+    For multiclass inputs ``[N, C]``, centers each input's log probabilities across
+    classes before applying a per-(input, class) weight matrix ``W[K, C]`` so that
+    dedicated class specialists can receive high weight exclusively on their active
+    class channel. For binary single-channel inputs ``[N, 1]``, uses ``W[K, 1]`` plus
+    an additive logit intercept ``bias``.
+    """
+
+    _EPS = 1e-6
+    _CLAMP = 30.0
+    _W_MAX = 50.0
+    _B_MAX = 15.0
+
+    def __init__(
+        self,
+        children: Optional[Sequence[ValueNode]],
+        weights: np.ndarray,
+        bias: float = 0.0,
+    ):
+        self._weights = np.asarray(weights, dtype=np.float64).copy()
+        self._bias = float(bias)
+        super().__init__(children)
+
+    def __str__(self) -> str:
+        return f"ClassWeightedLogitNode shape={self._weights.shape}"
+
+    def copy(self):
+        return ClassWeightedLogitNode([], self._weights.copy(), bias=self._bias)
+
+    @property
+    def code(self) -> str:
+        flat = ",".join(f"{w:.1f}" for w in self._weights.ravel()[:8])
+        return f"CWLM[{self._weights.shape[0]}x{self._weights.shape[1]}:{flat}]"
+
+    @property
+    def param_count(self) -> int:
+        n_ch = self._weights.shape[1] if self._weights.ndim == 2 else 1
+        return int(self._weights.size) + (1 if n_ch == 1 else 0)
+
+    def _ensure_shape(self, n_inputs: int, n_channels: int) -> None:
+        if self._weights.ndim != 2 or self._weights.shape != (n_inputs, n_channels):
+            # Broadcast or resize safely if a node was attached to a new channel count.
+            w = np.ones((n_inputs, n_channels), dtype=np.float64)
+            rows = min(n_inputs, self._weights.shape[0])
+            cols = min(n_channels, self._weights.shape[1]) if self._weights.ndim == 2 else 1
+            if self._weights.ndim == 2:
+                w[:rows, :cols] = self._weights[:rows, :cols]
+            self._weights = w
+
+    def _reduce_inputs(self, inputs, n_in: int):
+        running_sum = None
+        binary = False
+        n_ch = 1
+        for i, tensor in enumerate(inputs):
+            if i == 0:
+                n_ch = B.shape(tensor)[-1]
+                binary = n_ch == 1
+                self._ensure_shape(n_in, n_ch)
+            z = _to_centered_logits(tensor, self._EPS, binary)
+            if binary:
+                weighted = z * float(self._weights[i, 0])
+            else:
+                row_w = B.to_device(B.tensor(self._weights[i]), tensor)
+                w_shape = (*([1] * (len(B.shape(tensor)) - 1)), n_ch)
+                weighted = z * B.reshape(row_w, w_shape)
+            running_sum = weighted if running_sum is None else running_sum + weighted
+        assert running_sum is not None
+        if binary and self._bias != 0.0:
+            running_sum = running_sum + self._bias
+        m = B.clip(running_sum, -self._CLAMP, self._CLAMP)
+        return 1.0 / (1.0 + B.exp(-m)) if binary else B.exp(m)
+
+    def op(self, x):
+        n_in = B.shape(x)[0]
+        return self._reduce_inputs((x[i] for i in range(n_in)), n_in)
+
+    def calculate(self):
+        return PF(self._reduce_inputs(self._stream_inputs(), len(self.children) + 1))
+
+    def add_child(self, child_node: Node):
+        assert isinstance(child_node, ValueNode), "Child node of CWLM must be a ValueNode"
+        n_ch = self._weights.shape[1]
+        new_row = np.exp(np.random.normal(0.0, 0.5, size=(1, n_ch)))
+        self._weights = np.vstack([self._weights, new_row])
+        super().add_child(child_node)
+
+    def remove_child(self, child_node: Node):
+        assert isinstance(child_node, ValueNode), "Child node of CWLM must be a ValueNode"
+        child_ix = self.children.index(child_node)
+        self._weights = np.delete(self._weights, child_ix + 1, axis=0)
+        super().remove_child(child_node)
+        return child_node
+
+    def mutate_params(self, mutation_strength: float = 0.1) -> bool:
+        n_in, n_ch = self._weights.shape
+        if n_ch == 1:
+            noise = np.random.normal(0.0, mutation_strength * 3.0, size=self._weights.shape)
+            self._weights = np.clip(self._weights + noise, 0.0, self._W_MAX)
+            self._bias = float(np.clip(self._bias + np.random.normal(0.0, mutation_strength * 2.0), -self._B_MAX, self._B_MAX))
+            return True
+        # Structured 2D matrix perturbation: single (model, class) entry, row/column slice,
+        # or dimension-scaled dense perturbation so high-dimensional weight matrices remain searchable.
+        mode = int(np.random.randint(3))
+        if mode == 0:
+            i = int(np.random.randint(n_in))
+            c = int(np.random.randint(n_ch))
+            self._weights[i, c] = float(np.clip(self._weights[i, c] + np.random.normal(0.0, mutation_strength * 8.0), 0.0, self._W_MAX))
+        elif mode == 1:
+            if np.random.rand() < 0.5:
+                i = int(np.random.randint(n_in))
+                noise = np.random.normal(0.0, mutation_strength * 4.0, size=n_ch)
+                self._weights[i, :] = np.clip(self._weights[i, :] + noise, 0.0, self._W_MAX)
+            else:
+                c = int(np.random.randint(n_ch))
+                noise = np.random.normal(0.0, mutation_strength * 4.0, size=n_in)
+                self._weights[:, c] = np.clip(self._weights[:, c] + noise, 0.0, self._W_MAX)
+        else:
+            scale = mutation_strength * 3.0 / float(np.sqrt(max(1.0, self._weights.size / 4.0)))
+            noise = np.random.normal(0.0, scale, size=self._weights.shape)
+            self._weights = np.clip(self._weights + noise, 0.0, self._W_MAX)
+        return True
+
+    @staticmethod
+    def create_node(children: Sequence[ValueNode]):
+        n_in = len(children) + 1
+        n_ch = 1
+        if children and getattr(children[0], "value", None) is not None:
+            shape = B.shape(children[0].value)
+            if len(shape) >= 2:
+                n_ch = int(shape[-1])
+        if n_ch > 1:
+            # Start near class-shared per-model weights with mild class jitter so the node
+            # does not begin with destructive high-dimensional class-channel noise.
+            base = np.exp(np.random.normal(0.0, 0.35, size=(n_in, 1)))
+            jitter = np.exp(np.random.normal(0.0, 0.15, size=(n_in, n_ch)))
+            weights = base * jitter
+        else:
+            weights = np.exp(np.random.normal(0.0, 0.5, size=(n_in, n_ch)))
+        return ClassWeightedLogitNode(children, weights, bias=0.0)
+
+
+class SpreadDampenedMeanNode(OperatorNode):
+    """Dispersion-modulated logit pooling for latent error-correlation regimes.
+
+    Computes the mean logit ``z_bar`` and within-row logit standard deviation ``s``
+    across inputs, then scales ``z_bar`` by a smooth dispersion-dependent gain:
+    ``g(s) = w_low + (w_high - w_low) * sigmoid(gamma * (s - tau))``.
+    When ``w_low < w_high``, eerily tight cross-model agreement (small ``s``)
+    dampens confidence to guard against shared correlated errors, while genuine
+    independent scatter (large ``s``) receives full evidence gain.
+    """
+
+    _EPS = 1e-6
+    _CLAMP = 30.0
+
+    def __init__(
+        self,
+        children: Optional[Sequence[ValueNode]],
+        w_low: float = 1.0,
+        w_high: float = 5.0,
+        tau: float = 0.8,
+        gamma: float = 4.0,
+    ):
+        self.w_low = float(w_low)
+        self.w_high = float(w_high)
+        self.tau = float(tau)
+        self.gamma = float(gamma)
+        super().__init__(children)
+
+    def __str__(self) -> str:
+        return f"SpreadDampenedMeanNode(w_low={self.w_low:.2f}, w_high={self.w_high:.2f}, tau={self.tau:.2f}, gamma={self.gamma:.2f})"
+
+    def copy(self):
+        return SpreadDampenedMeanNode(None, self.w_low, self.w_high, self.tau, self.gamma)
+
+    @property
+    def code(self) -> str:
+        return f"SDM[{self.w_low:.1f},{self.w_high:.1f},{self.tau:.1f},{self.gamma:.1f}]"
+
+    @property
+    def param_count(self) -> int:
+        return 4
+
+    def _combine(self, inputs):
+        # Single-pass Welford mean and variance for O(1) streaming memory across inputs.
+        mean_z = None
+        m2 = None
+        count = 0
+        binary = False
+        for tensor in inputs:
+            if count == 0:
+                binary = B.shape(tensor)[-1] == 1
+            z = _to_centered_logits(tensor, self._EPS, binary)
+            count += 1
+            if count == 1:
+                mean_z = z
+                m2 = z * 0.0
+            else:
+                delta = z - mean_z
+                mean_z = mean_z + delta / float(count)
+                m2 = m2 + delta * (z - mean_z)
+        assert mean_z is not None and m2 is not None
+        spread = (m2 / float(count) + 1e-8) ** 0.5
+        gate_arg = B.clip(self.gamma * (spread - self.tau), -self._CLAMP, self._CLAMP)
+        gate = 1.0 / (1.0 + B.exp(-gate_arg))
+        gain = self.w_low + (self.w_high - self.w_low) * gate
+        m = B.clip(gain * mean_z, -self._CLAMP, self._CLAMP)
+        return 1.0 / (1.0 + B.exp(-m)) if binary else B.exp(m)
+
+    def op(self, x):
+        return self._combine(x[i] for i in range(B.shape(x)[0]))
+
+    def calculate(self):
+        return PF(self._combine(self._stream_inputs()))
+
+    def mutate_params(self, mutation_strength: float = 0.1) -> bool:
+        self.w_low = float(np.clip(self.w_low + np.random.normal(0.0, mutation_strength * 3.0), 0.05, 30.0))
+        self.w_high = float(np.clip(self.w_high + np.random.normal(0.0, mutation_strength * 4.0), 0.05, 40.0))
+        self.tau = float(np.clip(self.tau + np.random.normal(0.0, mutation_strength * 2.0), 0.0, 5.0))
+        self.gamma = float(np.clip(self.gamma + np.random.normal(0.0, mutation_strength * 5.0), 0.1, 20.0))
+        return True
+
+    @staticmethod
+    def create_node(children: Sequence[ValueNode]):
+        w_low = float(np.random.uniform(0.3, 2.5))
+        w_high = float(np.random.uniform(2.0, 8.0))
+        tau = float(np.random.uniform(0.3, 1.5))
+        gamma = float(np.random.uniform(1.5, 8.0))
+        return SpreadDampenedMeanNode(children, w_low=w_low, w_high=w_high, tau=tau, gamma=gamma)
+
+
+class ProbXorNode(OperatorNode):
+    """Zero-parameter exact probabilistic parity (non-monotone XOR) operator.
+
+    For inputs ``p_0, ..., p_{K-1}`` in ``[0, 1]``, computes
+    ``0.5 * (1 - prod_i (1 - 2 * p_i))``, which equals ``a(1-b) + (1-a)b`` for
+    two independent binary probabilities and generalizes associatively to ``K`` inputs.
+    """
+
+    def __init__(self, children: Optional[Sequence[ValueNode]]):
+        super().__init__(children)
+
+    def __str__(self) -> str:
+        return "ProbXorNode"
+
+    def copy(self):
+        return ProbXorNode(None)
+
+    @property
+    def code(self) -> str:
+        return "PXOR"
+
+    def _reduce_inputs(self, inputs):
+        prod = None
+        for tensor in inputs:
+            term = 1.0 - 2.0 * B.clip(tensor, 0.0, 1.0)
+            prod = term if prod is None else prod * term
+        assert prod is not None
+        return 0.5 * (1.0 - prod)
+
+    def op(self, x):
+        return self._reduce_inputs(x[i] for i in range(B.shape(x)[0]))
+
+    def calculate(self):
+        return PF(self._reduce_inputs(self._stream_inputs()))
+
+    @staticmethod
+    def create_node(children):
+        return ProbXorNode(children)
 
 
 class MaxNode(OperatorNode):
@@ -805,6 +1116,10 @@ class ThresholdNode(OperatorNode):
     def code(self) -> str:
         # Include threshold in code for proper duplicate detection
         return f"TH{self.strclose}[{self.threshold:.1f}]".upper()
+
+    @property
+    def param_count(self) -> int:
+        return 1
 
     def op(self, x):
         orig_shape = B.shape(x)
