@@ -1,94 +1,87 @@
 # Contributing to OKAPI
 
-OKAPI is an open-source project, and contributions are welcome. This document provides guidelines for contributing to the project.
+Contributions, bug reports, and documentation improvements are welcome. This page outlines the development workflow and repository conventions.
 
 ## Development Setup
 
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/damiankucharski/OKAPI.git
-   cd OKAPI
-   ```
-1.1 Or fork it to be able to send pull requests
+1. Clone or fork the repository:
 
-2. Install uv if you don't have it already:
-   ```bash
-   curl -LsSf https://astral.sh/uv/install.sh | sh
-   ```
+    ```bash
+    git clone https://github.com/damiankucharski/OKAPI.git
+    cd OKAPI
+    ```
 
-3. Sync the environment with all dependencies:
-   ```bash
-   uv sync --all-groups --all-extras
-   ```
+2. Install `uv` if it is not already available:
 
-   This will automatically:
-   - Create a virtual environment if needed
-   - Update the lock file if necessary
-   - Install the project in editable mode
-   - Install all dependencies including development dependencies and optional extras
+    ```bash
+    curl -LsSf https://astral.sh/uv/install.sh | sh
+    ```
 
-4. Install pre-commit hooks:
-   ```bash
-   uv run pre-commit install
-   ```
+3. Synchronise the environment with all dependencies and extras:
+
+    ```bash
+    uv sync --all-groups --all-extras
+    ```
+
+4. Optionally install pre-commit hooks:
+
+    ```bash
+    uv run pre-commit install
+    ```
 
 ## Code Style
 
 OKAPI uses:
 
-- [Ruff](https://github.com/charliermarsh/ruff) for code linting and formatting
-- [mypy](https://mypy.readthedocs.io/) for type checking
-
-Docstrings should follow the Google-style format, which is used throughout the codebase.
+- [Ruff](https://github.com/astral-sh/ruff) for linting and formatting,
+- [mypy](https://mypy.readthedocs.io/) for static type checking,
+- Google-style docstrings for public classes and functions.
 
 ## Testing
 
-Run the tests pytest:
+Run the test suite:
 
 ```bash
 make test
 ```
 
-Check typing with mypy:
+Run type checking:
 
 ```bash
 make mypy
 ```
 
-Both of these can be run with the following make command:
+Run both checks together:
 
 ```bash
 make test_all
 ```
 
-When adding new features, please include tests. If you do not have GNU Make installed, you can just run the commands from the Makefile yourself.
+Add focused regression tests when fixing bugs or introducing new operators.
 
 ## Documentation
 
-Documentation is written in Markdown and built using MkDocs with the Material theme. API documentation is automatically generated from docstrings using mkdocstrings.
+Documentation is written in Markdown and built with MkDocs and the Material theme. API reference pages are generated from Python docstrings via `mkdocstrings`, and architectural figures are stored as standalone vector SVGs under `docs/assets/figures/`.
 
-To preview the documentation locally:
+Preview the site locally:
 
 ```bash
 make serve_docs
 ```
 
-Then visit `http://127.0.0.1:8000` in your browser.
+Then open `http://127.0.0.1:8000` in a browser.
 
 ## Pull Request Process
 
-1. Fork the repository
-2. Create a feature branch for your changes
-3. Make your changes
-4. Run the tests and make sure they pass
-5. Update documentation as needed
-6. Submit a pull request
+1. Create a branch from the target base branch (`main` for 2.0 maintenance, `dev` for ongoing development).
+2. Keep changes focused and reviewable.
+3. Run the test suite and verify any affected documentation builds cleanly.
+4. Open a pull request describing the motivation, behaviour change, and verification performed.
 
 ## Reporting Issues
 
-If you find a bug or have a feature request, please create an issue in the GitHub repository. Please include:
+Open an issue on GitHub with:
 
-- A clear and descriptive title
-- A description of the issue or feature request
-- Steps to reproduce the issue (for bugs)
-- Any relevant code samples, error messages, or screenshots
+- a concise title describing the behaviour,
+- steps and minimal data shapes to reproduce the issue,
+- relevant tracebacks, backend selection, and Python version.
