@@ -1,10 +1,10 @@
 # Core API
 
-This section documents the core components of OKAPI.
+This page documents the core classes for configuring and running OKAPI 2.0.0 and inspecting or persisting evolved trees.
 
-## Okapi Class
+## `Okapi`
 
-The `Okapi` class is the main entry point for evolutionary model ensemble optimization.
+The main evolutionary engine that loads stored predictions, evolves a population of fusion trees, and returns the final non-dominated set.
 
 ```python
 from okapi import Okapi
@@ -12,12 +12,11 @@ from okapi import Okapi
 
 ::: okapi.okapi.Okapi
     options:
-      show_root_heading: false
       show_source: true
 
-## Tree Class
+## `Tree`
 
-The `Tree` class represents a computational tree structure for model ensemble composition.
+The alternating rooted tree of `ValueNode` and `OperatorNode` instances representing a fusion schema.
 
 ```python
 from okapi.tree import Tree
@@ -25,5 +24,4 @@ from okapi.tree import Tree
 
 ::: okapi.tree.Tree
     options:
-      show_root_heading: false
       show_source: true

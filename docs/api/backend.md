@@ -1,10 +1,10 @@
 # Backend API
 
-This section documents the backend components of OKAPI, which handle tensor operations.
+Tensor backend abstraction, concrete NumPy and PyTorch implementations, and global backend and postprocessor configuration.
 
 ## Backend Interface
 
-The abstract interface that all backend implementations must follow.
+Abstract static interface defining the tensor primitives required by OKAPI.
 
 ```python
 from okapi.backend.backend_interface import BackendInterface
@@ -16,7 +16,7 @@ from okapi.backend.backend_interface import BackendInterface
 
 ## Backend Factory
 
-Factory class for managing tensor backends.
+Factory class managing the active backend implementation.
 
 ```python
 from okapi.backend.backend import Backend
@@ -26,19 +26,41 @@ from okapi.backend.backend import Backend
     options:
       show_source: true
 
-## Global Backend Configuration
-
-Functions and variables for configuring the backend.
+## Built-in Implementations
 
 ```python
-from okapi.globals import BACKEND, set_backend, get_backend, DEVICE
+from okapi.backend.numpy_backend import NumpyBackend
+from okapi.backend.pytorch import PyTorchBackend
+```
+
+::: okapi.backend.numpy_backend.NumpyBackend
+    options:
+      show_source: true
+
+::: okapi.backend.pytorch.PyTorchBackend
+    options:
+      show_source: true
+
+## Global Configuration
+
+```python
+from okapi.globals import (
+    BACKEND,
+    DEVICE,
+    get_backend,
+    postprocessing_function,
+    set_backend,
+    set_postprocessing_function,
+)
 ```
 
 ::: okapi.globals
     options:
       members:
         - BACKEND
+        - DEVICE
         - set_backend
         - get_backend
-        - DEVICE
+        - postprocessing_function
+        - set_postprocessing_function
       show_source: true

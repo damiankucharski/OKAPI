@@ -1,13 +1,15 @@
 # Utilities API
 
-This section documents the utility components of OKAPI.
+Built-in fitness metrics, callbacks, Graphviz visualisation, postprocessing helpers, prediction shrinkage, and serialisation utilities.
 
 ## Fitness Functions
 
-Functions for evaluating the fitness of trees.
-
 ```python
-from okapi.fitness import average_precision_fitness, roc_auc_score_fitness
+from okapi.fitness import (
+    accuracy_fitness,
+    average_precision_fitness,
+    roc_auc_score_fitness,
+)
 ```
 
 ::: okapi.fitness
@@ -16,19 +18,19 @@ from okapi.fitness import average_precision_fitness, roc_auc_score_fitness
 
 ## Callbacks
 
-The callback system allows customizing the evolutionary process.
-
 ```python
-from okapi.callback import Callback
+from okapi.callback import (
+    Callback,
+    FitnessNoChangeEarlyStoppingCallback,
+    MemoryCleanupCallback,
+)
 ```
 
-::: okapi.callback.Callback
+::: okapi.callback
     options:
       show_source: true
 
-## Visualization
-
-Functions for visualizing trees.
+## Visualisation
 
 ```python
 from okapi.draw import draw_tree
@@ -40,8 +42,6 @@ from okapi.draw import draw_tree
 
 ## Postprocessing Functions
 
-Functions for postprocessing tree outputs.
-
 ```python
 from okapi.functions import scale_vector_to_sum_1, set_multiclass_postprocessing
 ```
@@ -50,12 +50,20 @@ from okapi.functions import scale_vector_to_sum_1, set_multiclass_postprocessing
     options:
       show_source: true
 
-## Other Utilities
-
-Additional utility functions.
+## Prediction Shrinkage
 
 ```python
-from okapi.utils import Pickle, first_uniques_mask
+from okapi.shrinkage import average_predictions, shrink_prediction
+```
+
+::: okapi.shrinkage
+    options:
+      show_source: true
+
+## Other Utilities
+
+```python
+from okapi.utils import Pickle, first_uniques_mask, mark_paths
 ```
 
 ::: okapi.utils

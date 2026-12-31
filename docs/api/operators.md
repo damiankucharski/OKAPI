@@ -1,11 +1,18 @@
 # Operators API
 
-This section documents the operator aliases provided by OKAPI for easier usage.
-
-Operator aliases provide convenient access to different operator node types.
+Uppercase aliases for all eight built-in operator node classes in OKAPI 2.0.0.
 
 ```python
-from okapi.operators import MEAN, MIN, MAX, WEIGHTED_MEAN
+from okapi.operators import (
+    CLOSE_THRESHOLD,
+    FAR_THRESHOLD,
+    LOGIT_MEAN,
+    MAX,
+    MEAN,
+    MIN,
+    WEIGHTED_LOGIT_MEAN,
+    WEIGHTED_MEAN,
+)
 ```
 
 ::: okapi.operators
